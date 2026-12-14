@@ -29,7 +29,7 @@ project_marker = ".git" # only the ones holding a .git entry
 | `allow` | `[]` | Glob patterns on the folder name, or on the full path when the pattern contains `/` or starts with `~`. When not empty, only matching folders can be started |
 | `deny` | `[]` | Same patterns; `deny` always wins over `allow` |
 | `interval` | `"60s"` | How often discovery runs; a started project that is no longer eligible is closed then |
-| `max_servers` | `0` | Maximum running servers, the hub included (`0`: no limit). Starting one more closes the started project idle longest (at least `idle_after`), or is refused. Above the limit (a lowered limit, or after a restart), idle and waiting projects are closed; working ones once idle |
+| `max_servers` | `0` | Maximum running servers, the hub included (`0`: no limit). Starting one more closes the started project idle longest (at least `idle_after`, never one kept open), or is refused. Above the limit (a lowered limit, or after a restart), idle and waiting projects are closed; working ones once idle |
 
 ## [defaults]: options of every project's server
 
@@ -61,7 +61,7 @@ The hub's options are fixed and ignore these, but for `capacity` and `create_ses
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `idle_stop` | `"4h"` | Close a started project idle this long (`""`: never) |
+| `idle_stop` | `"4h"` | Close a started project idle this long (`""`: never). A project kept open (`keep_open`, `open --keep-open`) never closes this way |
 | `restart_on_update` | `"idle"` | After a Claude Code update, `"idle"` restarts each server on the new version once its sessions are idle; `"off"` waits for `rouseabout restart` |
 | `idle_after` | `"30m"` | How long sessions must be idle for that restart, and before a project can be closed to make room ([what idle means](how-it-works.md#idle)) |
 | `restart_backoff` | `{ base = "5s", max = "5m", healthy_after = "10m" }` | Delay before restarting a server that exited: `base`, doubled each time up to `max`; reset after `healthy_after` of healthy run |

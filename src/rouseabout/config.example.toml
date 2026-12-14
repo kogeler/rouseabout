@@ -10,8 +10,10 @@
 # rouseabout always runs one Remote Control server: the hub, whose sessions
 # (from the Claude app) list the projects found here, start a server for one
 # of them, track and stop them. A started project closes by itself after
-# `idle_stop` without activity. A project is a folder that Claude Code
-# trusts (run `rouseabout trust <path>` once) below one of the roots.
+# `idle_stop` without activity, unless asked to keep it open. Its server
+# serves every session started in it from the app, side by side. A project
+# is a folder that Claude Code trusts (run `rouseabout trust <path>` once)
+# below one of the roots.
 # Folders that may hold projects. Narrow it, e.g. ["~/projects"].
 roots = ["~"]
 # How many levels below each root a project may be (0 = any depth). A depth
@@ -35,6 +37,7 @@ interval = "60s"
 # Starting one more then closes the started project idle longest (at least
 # idle_after), or is refused. Above the limit (lowered, or after a restart),
 # idle and waiting projects are closed; working ones once they are idle.
+# Projects kept open (keep_open, `open --keep-open`) are never closed for it.
 max_servers = 0
 
 [defaults]
@@ -136,6 +139,7 @@ restart_on_update = "idle"
 idle_after = "30m"
 # Close a started project whose sessions have been idle this long (as for
 # idle_after, since the server started or was last asked for). "" = never.
+# A project kept open (keep_open, `open --keep-open`) never closes this way.
 idle_stop = "4h"
 # "text" or "json" (one JSON object per line); a reload applies it.
 log_format = "text"

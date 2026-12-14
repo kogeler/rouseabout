@@ -98,7 +98,7 @@ The version lives in `.version`; `CHANGELOG.md` needs a `## X.Y.Z` section for i
 
 A pull request that leaves `.version` alone passes once that version is released.
 
-Its body is written by its author; the `PR body` workflow (`pr-body.yml`) adds at its end, between two hidden markers, the changelog section of the version it releases (or a line saying it releases nothing), and writes it again at every push and whenever the body is edited (a body replaced as a whole gets it back): `python3 -I scripts/release_meta.py pr-body` builds it. Change that part in `CHANGELOG.md`, not in the body, and keep the markers out of the author's text, even quoted. It runs for this repository's branches only (a fork's pull request gets no write token), and never overwrites an edit made while it ran: the run of that edit takes over.
+Its body is taken from `CHANGELOG.md`: the `PR body` workflow (`pr-body.yml`) writes into it, between two hidden markers, the changelog section of the version it releases (or a line saying it releases nothing), and writes it again at every push and whenever the body is edited (a body replaced as a whole gets it back): `python3 -I scripts/release_meta.py pr-body` builds it. Open the pull request with an empty body and write nothing else in it (agents never edit it: [AGENTS.md](../AGENTS.md)); to change the body, change `CHANGELOG.md`. There is no pull request template. It runs for this repository's branches only (a fork's pull request gets no write token), and never overwrites an edit made while it ran: the run of that edit takes over.
 
 Every push to `main` looks at what is published of `.version` (the GitHub release, PyPI, the registry) and does what is missing, each step once. So when a step fails:
 

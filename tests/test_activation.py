@@ -187,3 +187,19 @@ def test_remote_enabled(tmp_path):
     assert hub.remote_enabled(tmp_path)
     (tmp_path / ".claude.json").write_text("[]")
     assert not hub.remote_enabled(tmp_path)
+
+
+def test_open_file_keeps_modes_and_kept_projects(tmp_path):
+    """A project's entry is its time alone, unless it has a permission mode or is kept open."""
+    path = tmp_path / "open.json"
+    a, b, c, d = (Path(f"/p/{n}") for n in "abcd")
+    activation.save_open(path, {a: 1.0, b: 2.0, c: 3.0, d: 4.0}, modes={b: "plan", c: "auto"}, kept={c, d})
+    assert json.loads(path.read_text()) == {"/p/a": 1.0, "/p/b": {"at": 2.0, "mode": "plan"},
+                                            "/p/c": {"at": 3.0, "mode": "auto", "keep": True},
+                                            "/p/d": {"at": 4.0, "keep": True}}
+    assert activation.load_open(path) == {a: 1.0, b: 2.0, c: 3.0, d: 4.0}
+    assert activation.load_modes(path) == {b: "plan", c: "auto"}
+    assert activation.load_kept(path) == {c, d}
+    # Only `true` keeps a project open, and only an entry with a time counts.
+    path.write_text(json.dumps({"/p/a": {"at": 1.0, "keep": "yes"}, "/p/b": {"keep": True}, "/p/c": 5.0}))
+    assert activation.load_kept(path) == set() and activation.load_open(path) == {Path("/p/a"): 1.0, c: 5.0}

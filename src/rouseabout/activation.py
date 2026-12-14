@@ -12,7 +12,8 @@ from typing import Any
 from rouseabout.config import PERMISSION_MODES, private_dir
 from rouseabout.discovery import Candidate, labels
 
-__all__ = ["ResolveError", "labels", "load_modes", "load_open", "match", "open_file", "resolve", "save_open"]
+__all__ = ["ResolveError", "labels", "load_kept", "load_modes", "load_open", "match", "open_file", "resolve",
+           "save_open"]
 
 
 class ResolveError(ValueError):
@@ -37,7 +38,8 @@ def _entries(path: Path) -> dict[Path, Any]:
 
 
 def _time(value: Any) -> float | None:
-    """An entry's time: a number, or {"at": number, "mode": ...} for a project given a mode."""
+    """An entry's time: a number, or {"at": number, "mode": ..., "keep": true} for a project given a
+    permission mode or kept open."""
     if isinstance(value, dict):
         value = value.get("at")
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
@@ -55,13 +57,32 @@ def load_modes(path: Path) -> dict[Path, str]:
             if _time(v) is not None and isinstance(v, dict) and v.get("mode") in PERMISSION_MODES}
 
 
-def save_open(path: Path, entries: dict[Path, float], modes: dict[Path, str] | None = None) -> None:
-    modes = modes or {}
+def load_kept(path: Path) -> set[Path]:
+    """The opened projects kept open: never closed for being idle, nor to make room."""
+    return {k for k, v in _entries(path).items()
+            if _time(v) is not None and isinstance(v, dict) and v.get("keep") is True}
+
+
+def _entry(at: float, mode: str | None, keep: bool) -> float | dict[str, Any]:
+    """A project's entry: its time alone, as before 0.12.0, unless it has a mode or is kept open."""
+    if mode is None and not keep:
+        return at
+    data: dict[str, Any] = {"at": at}
+    if mode is not None:
+        data["mode"] = mode
+    if keep:
+        data["keep"] = True
+    return data
+
+
+def save_open(path: Path, entries: dict[Path, float], modes: dict[Path, str] | None = None,
+              kept: set[Path] | None = None) -> None:
+    modes, kept = modes or {}, kept or set()
     private_dir(path.parent, create=True)
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    data = {str(k): {"at": v, "mode": modes[k]} if k in modes else v for k, v in sorted(entries.items())}
+    data = {str(k): _entry(v, modes.get(k), k in kept) for k, v in sorted(entries.items())}
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     tmp.replace(path)

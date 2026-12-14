@@ -301,6 +301,8 @@ class Supervisor:
         self.opened = activation.load_open(self.open_file)
         # The permission mode each opened project was given, when not the one of [defaults]
         self.modes = {k: v for k, v in activation.load_modes(self.open_file).items() if k in self.opened}
+        # The opened projects kept open: never closed for being idle, nor to make room (keep_open)
+        self.kept = activation.load_kept(self.open_file) & set(self.opened)
         self.handled: list[str] = []  # ids of the latest requests handled, for the CLI
         self.calls: queue.SimpleQueue = queue.SimpleQueue()
         # The loop sleeps on this pipe: MCP calls write to it, and so does the C-level signal
@@ -336,7 +338,7 @@ class Supervisor:
         return str(self.cfg.paths.state_file.parent)
 
     def save_opened(self) -> None:
-        activation.save_open(self.open_file, self.opened, self.modes)
+        activation.save_open(self.open_file, self.opened, self.modes, self.kept)
 
     def options_for(self, path: Path, options: ServerOptions) -> ServerOptions:
         """A project's options: discovery's, with the permission mode it was started with, if any."""
@@ -761,6 +763,7 @@ class Supervisor:
             self.log(f"no longer eligible ({reason}): closed", path.name)
             del self.opened[path]
             self.modes.pop(path, None)
+            self.kept.discard(path)
         if gone:
             self.save_opened()
         self.stop_children([self.children.pop(path) for path in list(self.children)
@@ -781,13 +784,14 @@ class Supervisor:
 
     def _keep_to_limit(self) -> None:
         """More started projects than max_servers allows (restored after a restart, or a lowered
-        limit): close the ones not running, oldest first, then the idle ones; never working ones."""
+        limit): close the ones not running, oldest first, then the idle ones; never working ones,
+        nor the ones kept open."""
         limit = self.cfg.discovery.max_servers
         excess = self._servers() - limit if limit else 0
         if excess <= 0:
             self.over_limit = False
             return
-        projects = [c for c in self.children.values() if not c.is_hub]
+        projects = [c for c in self.children.values() if not c.is_hub and c.path not in self.kept]
         waiting = sorted((c for c in projects if c.proc is None and c.external_pid is None),
                          key=lambda c: self.opened.get(c.path, 0.0))
         for child in waiting[:excess]:
@@ -796,17 +800,17 @@ class Supervisor:
         for _idle, child in self._idlest(excess):
             self.close(child, f"closed: max_servers ({limit}) reached")
         if self._servers() > limit and not self.over_limit:
-            self.log(f"more servers than max_servers ({limit}): their sessions work, so they close once idle",
-                     level="warning")
+            self.log(f"more servers than max_servers ({limit}): the ones whose sessions work close once idle, "
+                     "the ones kept open stay", level="warning")
         self.over_limit = self._servers() > limit
 
     def _idlest(self, count: int) -> list[tuple[float, Child]]:
-        """Up to `count` started projects idle at least idle_after, idlest first."""
+        """Up to `count` started projects idle at least idle_after, idlest first (never one kept open)."""
         if count <= 0:
             return []
         marks = self.marks()
         idle = [(self._idle_or_none(c, marks), c) for c in self.children.values()
-                if not c.is_hub and c.path in self.opened]
+                if not c.is_hub and c.path in self.opened and c.path not in self.kept]
         idle = [(t, c) for t, c in idle if t is not None and t >= self.cfg.supervisor.idle_after]
         return sorted(idle, key=lambda pair: pair[0], reverse=True)[:count]
 
@@ -828,6 +832,7 @@ class Supervisor:
         del self.children[child.path]
         del self.opened[child.path]  # only opened projects are ever closed
         self.modes.pop(child.path, None)
+        self.kept.discard(child.path)
         self.save_opened()
         self.log(why, child.name)
 
@@ -838,11 +843,13 @@ class Supervisor:
         return self.idle_for(child, marks)
 
     def open_path(self, path: Path, candidates: list | None = None, mode: str | None = None,
-                  tool: bool = False) -> str | None:
+                  tool: bool = False, keep: bool | None = None) -> str | None:
         """Start an eligible project (or refresh it); the reason it was refused, or None.
         `candidates`: a discovery made just now, else it is run here. `mode`: the permission mode
         asked for ("" = the one of [defaults]); None keeps the one of a started project, and gives a
-        new one [hub].permission_mode when started by an MCP tool (`tool`), else [defaults]'."""
+        new one [hub].permission_mode when started by an MCP tool (`tool`), else [defaults]'.
+        `keep`: whether it is kept open (never closed for being idle, nor to make room); None keeps
+        the setting of a started project, and a new one closes once idle."""
         if candidates is None:
             try:  # never trust the request alone
                 candidates = discover(self.cfg, opened=set(self.opened))
@@ -863,22 +870,38 @@ class Supervisor:
             excess = self._servers() + 1 - limit if limit else 0
             room = self._idlest(excess)
             if len(room) < excess:
-                return f"max_servers ({limit}) reached and no started project is idle"
+                return f"max_servers ({limit}) reached and no started project is idle" + (
+                    " (the ones kept open are never closed to make room)" if self.kept else "")
             for _idle, other in room:
                 self.close(other, f"closed to make room for {path.name}")
         self.opened[path] = self.wall()
         if child is None:
             self._set_mode(path, mode)
+        kept = self._set_kept(path, keep)
         self.save_opened()
         if child is None:
             child = self.children[path] = Child(path, self.options_for(path, candidate.options), label=candidate.label)
             child.next_start = self.clock()
-            self.log(f"started on request (permission mode: {mode_name(child.options.permission_mode)})", path.name)
+            self.log(f"started on request (permission mode: {mode_name(child.options.permission_mode)}"
+                     + ("; kept open" if path in self.kept else "") + ")", path.name)
         else:
             if child.proc is None and child.external_pid is None:
                 child.next_start = self.clock()  # asked for again: do not wait for the backoff
             self.log("start request refreshed its idle time", path.name)
+            if kept is not None:
+                self.log("kept open: it does not close when idle" if kept else
+                         "no longer kept open: it closes once idle", path.name)
         return None
+
+    def _set_kept(self, path: Path, keep: bool | None) -> bool | None:
+        """Keep a project open, or no longer (None: leave it as it is); the new setting when it changed."""
+        if keep is None or keep == (path in self.kept):
+            return None
+        if keep:
+            self.kept.add(path)
+        else:
+            self.kept.discard(path)
+        return keep
 
     def _change_mode(self, child: Child, mode: str, options: ServerOptions) -> str | None:
         """Give a started project the permission mode asked for ("" = the one of [defaults]): its
@@ -920,11 +943,12 @@ class Supervisor:
         return None
 
     def open_project(self, data: dict) -> None:
-        mode, tool = data.get("permission_mode"), data.get("tool", False)
-        if (mode is not None and mode not in ("", *PERMISSION_MODES)) or not isinstance(tool, bool):
-            self.reject(data, "malformed request: permission_mode or tool")
+        mode, tool, keep = data.get("permission_mode"), data.get("tool", False), data.get("keep_open")
+        if ((mode is not None and mode not in ("", *PERMISSION_MODES)) or not isinstance(tool, bool)
+                or (keep is not None and not isinstance(keep, bool))):
+            self.reject(data, "malformed request: permission_mode, tool or keep_open")
             return
-        reason = self.open_path(Path(str(data.get("path"))), mode=mode, tool=tool)
+        reason = self.open_path(Path(str(data.get("path"))), mode=mode, tool=tool, keep=keep)
         if reason:
             self.reject(data, reason)
 
@@ -980,7 +1004,7 @@ class Supervisor:
                    if c.proc is not None or c.external_pid is not None}
         return projects_listing(self._candidates(), serving)
 
-    def tool_open(self, project: str, mode: str | None = None) -> dict:
+    def tool_open(self, project: str, mode: str | None = None, keep: bool | None = None) -> dict:
         candidates = self._candidates()
         try:
             candidate = activation.resolve(project, candidates, self.cfg.paths.home, self.cfg.paths.home)
@@ -988,12 +1012,12 @@ class Supervisor:
             raise mcp.ToolError(str(exc)) from None
         already = candidate.state == "open" and candidate.path in self.children
         asked = self.wall()
-        reason = self.open_path(candidate.path, candidates, mode, tool=True)
+        reason = self.open_path(candidate.path, candidates, mode, tool=True, keep=keep)
         if reason:
             raise mcp.ToolError(f"{candidate.label}: {reason}")
         child = self.children[candidate.path]
         return {"project": candidate.label, "path": candidate.path, "asked": asked, "already_open": already,
-                "environment": child.environment}
+                "environment": child.environment, "keep_open": candidate.path in self.kept}
 
     def tool_mode(self, path: Path) -> str | None:
         """The permission mode of a started project's server; None when started by hand (unknown)."""
@@ -1249,8 +1273,8 @@ class Supervisor:
         self.next_idle_close = self.clock() + IDLE_CHECK_EVERY
         marks = self.marks()
         for child in list(self.children.values()):
-            if child.is_hub or child.path not in self.opened or child.proc is None:
-                continue  # a server run by hand (served manually) is left to the user
+            if child.is_hub or child.path not in self.opened or child.path in self.kept or child.proc is None:
+                continue  # kept open; or run by hand (served manually), which is left to the user
             idle = self.idle_for(child, marks)
             if idle is not None and idle >= limit:
                 self.close(child, f"closed after {format_duration(idle)} idle")
@@ -1376,6 +1400,7 @@ class Supervisor:
                     "path": str(c.path),
                     "hub": c.is_hub,
                     "opened_at": self.opened.get(c.path),
+                    "keep_open": c.path in self.kept,
                     "pid": c.proc.pid if c.proc else c.external_pid,
                     "environment": c.environment,
                     "status": c.status,
@@ -1511,8 +1536,10 @@ def sessions_listing(state: dict, now: float) -> dict:
             entry["started_by_hand"] = True
         if not p.get("hub"):
             entry["permission_mode"] = state_mode(p)
-        if p.get("opened_at") is not None and not p.get("hub") and idle_stop is not None:
-            entry["closes_in_seconds"] = None if idle is None else max(round(idle_stop - idle), 0)
+        if p.get("opened_at") is not None and not p.get("hub"):
+            entry["keep_open"] = p.get("keep_open") is True  # never closed for being idle, nor to make room
+            if idle_stop is not None and not entry["keep_open"]:
+                entry["closes_in_seconds"] = None if idle is None else max(round(idle_stop - idle), 0)
         sessions.append(entry)
     return {"claude": state.get("claude"), "sessions": sessions}
 

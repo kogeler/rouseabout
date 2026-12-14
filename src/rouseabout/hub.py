@@ -59,6 +59,9 @@ KEPT_TOOLS = ("Read", "EndConversation")
 # Environment of the hub server, besides CLAUDE_CONFIG_DIR and the MCP variables: no claude.ai
 # connectors, and MCP tools loaded up front (no ToolSearch, which would load them on demand).
 FIXED_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "ENABLE_TOOL_SEARCH": "false"}
+# What start_session tells the hub to say: more sessions need no other call.
+STARTED_NEXT = ("pick this environment in the Claude app and start a session there; more sessions in this project "
+                "are started there too, in the same environment, and run side by side (no need to ask again)")
 PROBE_TIMEOUT = 30.0
 READY_AFTER = 3.0  # seconds a started server must stay up before start_session reports it
 START_WAIT = 30.0
@@ -91,10 +94,13 @@ return.
   `permission_mode` unless the user asks for one (read-only, plan, ask before edits or
   commands...): the server then runs with the mode rouseabout is configured with, full
   access by default. Asking for another mode restarts the server of an idle project.
-- `list_sessions`: the running servers, their memory, how long they have been idle and
-  when a started one closes by itself.
-- `stop_session`: stops the server of one started project, when the user asks for it.
-  Ask before using `force`: it interrupts work in progress.
+  Pass `keep_open: true` only when the user asks for the project to stay open (not to
+  close by itself when idle), `keep_open: false` when they ask for it to close by itself
+  again; otherwise leave it out, and a started project keeps its setting.
+- `list_sessions`: the running servers, their memory, how long they have been idle,
+  when a started one closes by itself, or that it is kept open.
+- `stop_session`: stops the server of one started project, when the user asks for it,
+  with every session in it. Ask before using `force`: it interrupts work in progress.
 - `restart_session`: restarts the server of one started project, or of all of them without
   a project, when the user asks for it (after they changed rouseabout's configuration, for
   example: it is read again first). Their sessions reconnect by themselves. Ask before using
@@ -107,14 +113,28 @@ return.
   (about half a minute with `service`) and reconnects by itself: tell the user so before.
   Ask before using `force`: it interrupts work in progress.
 
-A started project closes by itself once it is idle: never offer to stop one, and never
-stop one the user did not name. Call it "the server of <project>", never "the server" or
-"the service" alone. You are the hub: you always run, you cannot stop yourself or
-rouseabout, and you restart them only when the user asks for it.
+A started project closes by itself once it is idle, unless it is kept open: never offer
+to stop one, and never stop one the user did not name. Call it "the server of
+<project>", never "the server" or "the service" alone. You are the hub: you always run,
+you cannot stop yourself or rouseabout, and you restart them only when the user asks
+for it.
 
 When a project is not trusted, only the user can fix it, in a terminal on this machine:
 `rouseabout trust <path>`. A folder the tools do not list is not a project: the user's
 configuration (`roots`, `depth`) decides, not you.
+
+## Several sessions in one project
+
+The server of a project is one environment in the Claude app, and it serves several
+sessions at once: the user opens each of them in the app, in that environment, and
+they work side by side in the project's folder (a session the user asks to work in a
+worktree gets a git worktree of its own). `start_session` is needed once per project,
+not once per session: for one more session in a started project, the user starts it in
+the app, in the same environment, without asking you. Your tools see servers only: you
+cannot open, list, name or reach a single session, and you do not know how many there
+are. A server's `idle_seconds`, `working` and memory cover all of its sessions, and
+stopping or restarting a server affects every one of them: with `force`, it interrupts
+whichever of them works.
 """
 
 MCP_JSON = {"mcpServers": {SERVER: {"type": "http", "url": f"${{{URL_VAR}}}",
@@ -478,16 +498,25 @@ def tools(list_projects: Run, start_session: Run, list_sessions: Run, stop_sessi
         "description": "only when the user asks for one; without it, the configured mode (full access by "
                        "default) or, for a running server, its current one. "
                        + "; ".join(f"{name}: {what}" for name, what in MODES.items())}}
+    keep = {"keep_open": {
+        "type": "boolean",
+        "description": "only when the user asks for it: true keeps the project's server running until it is "
+                       "stopped (it never closes for being idle, nor to make room for another project); false "
+                       "lets it close once idle again. Without it, a started project keeps its setting, and a "
+                       "new one closes once idle."}}
     return [
         Tool("list_projects", "List the projects that can be started, the running ones, and the ones that "
              "are not trusted yet (with what the user has to do).", {}, (), list_projects),
         Tool("start_session", "Start the Remote Control server of a project and wait until it is up. The "
-             "user then picks the returned environment in the Claude app. Its sessions run in the "
-             "permission mode it returns.", {**project, **mode}, ("project",), start_session),
-        Tool("list_sessions", "List the running Remote Control servers: state, memory, idle time.", {}, (),
-             list_sessions),
-        Tool("stop_session", "Stop the server of one started project, when the user asks for it (it closes by "
-             "itself once idle). force also stops it while its sessions work (interrupting them).",
+             "user then picks the returned environment in the Claude app and starts sessions there, as many "
+             "as they like, side by side in the project's folder, without asking again. Its sessions run in "
+             "the permission mode it returns.", {**project, **mode, **keep}, ("project",), start_session),
+        Tool("list_sessions", "List the running Remote Control servers (one per started project, serving every "
+             "session the user opened in it from the Claude app): state, memory, idle time, when a started "
+             "one closes by itself or whether it is kept open.", {}, (), list_sessions),
+        Tool("stop_session", "Stop the server of one started project, with every session in it, when the user "
+             "asks for it (it closes by itself once idle, unless it is kept open). force also stops it while "
+             "its sessions work (interrupting them).",
              {**project, "force": {"type": "boolean", "description": "stop even while sessions work"}},
              ("project",), stop_session),
         Tool("restart_session", "Restart the server of a started project, or of every started project when no "
@@ -512,10 +541,11 @@ def tools(list_projects: Run, start_session: Run, list_sessions: Run, stop_sessi
     ]
 
 
-def started(project: str, environment: str | None, already_open: bool, mode: str | None) -> dict[str, Any]:
+def started(project: str, environment: str | None, already_open: bool, mode: str | None,
+            keep_open: bool) -> dict[str, Any]:
     """What start_session returns once the server is up (`mode`: None for a server started by hand)."""
     return {"project": project, "environment": environment, "already_open": already_open, "status": "running",
-            "permission_mode": mode, "next": "pick this environment in the Claude app and start a session there"}
+            "permission_mode": mode, "keep_open": keep_open, "next": STARTED_NEXT}
 
 
 def still_starting(project: str, environment: str | None) -> dict[str, Any]:
@@ -578,13 +608,14 @@ class HubTools:
         return restarted(servers, done["skipped"])
 
     def start(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        opened = self.sup.submit(lambda: self.sup.tool_open(arguments["project"], arguments.get("permission_mode")))
+        opened = self.sup.submit(lambda: self.sup.tool_open(arguments["project"], arguments.get("permission_mode"),
+                                                             arguments.get("keep_open")))
         deadline = self.clock() + START_WAIT
         while True:
             status = self.sup.submit(lambda: self.sup.tool_ready(opened["path"], opened["asked"]))
             if status == "ready":
                 return started(opened["project"], opened["environment"], opened["already_open"],
-                               self.sup.submit(lambda: self.sup.tool_mode(opened["path"])))
+                               self.sup.submit(lambda: self.sup.tool_mode(opened["path"])), opened["keep_open"])
             if status != "starting":
                 raise ToolError(f"{opened['project']}: {status}")
             if self.clock() >= deadline:

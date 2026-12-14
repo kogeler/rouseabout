@@ -106,6 +106,8 @@ def cmd_status(cfg: Config, args, env, out, wall=time.time) -> int:
         parts.append(f"{p['restarts']} restart(s)")
         if p.get("hub"):
             parts.append("hub")
+        elif p.get("keep_open") and p.get("opened_at"):
+            parts.append("started: kept open")
         elif p.get("opened_at"):
             parts.append("started" + (f": closes after {format_duration(idle_stop)} idle" if idle_stop else ""))
         if p.get("restart_pending"):
@@ -137,7 +139,7 @@ def cmd_list(cfg: Config, args, env, out) -> int:
 
 def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep, wall=time.time) -> int:
     opened = client.open_project(cfg, args.project, None if args.no_wait else args.timeout,
-                                 clock=clock, sleep=sleep, wall=wall)
+                                 clock=clock, sleep=sleep, wall=wall, keep=args.keep_open)
     label, result = opened.label, opened.project
     if args.no_wait:
         print(f"open requested for {label}", file=out)
@@ -151,6 +153,8 @@ def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep
     name = result.get("environment") or label
     print(f"{label} is already open as \"{name}\"" if opened.already else
           f"opened {label} as \"{name}\": pick it in the Claude app", file=out)
+    if result.get("keep_open"):
+        print("kept open: it does not close when idle (`rouseabout open --no-keep-open` to change that)", file=out)
     return 0
 
 
@@ -545,6 +549,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--json", action="store_true", help="machine-readable output")
     p = sub.add_parser("open", help="start the server of a project, like the hub does (until it is idle)")
     p.add_argument("project", help="project name (api, work/api) or path")
+    p.add_argument("--keep-open", action=argparse.BooleanOptionalAction, default=None,
+                   help="keep it open: never closed for being idle, nor to make room (--no-keep-open: "
+                        "closes once idle again; default: as it is, a new one closes once idle)")
     p.add_argument("--no-wait", action="store_true", help="return once the request is sent")
     p.add_argument("--timeout", type=float, default=30.0, metavar="SECONDS",
                    help="how long to wait for the server (default: 30)")
