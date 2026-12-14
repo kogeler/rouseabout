@@ -499,10 +499,19 @@ def test_state_is_never_written_through_a_foreign_folder(make_sup, tmp_path):
     assert victim.read_text() == "precious" and s.children == {}
 
 
-def test_default_logger_and_environment(env, load):
+def test_default_logger_and_environment(env, load, monkeypatch):
     cfg = load("")
+    for name in [k for k in os.environ if k.startswith("_PYI_")]:  # pytest run by the standalone's session
+        monkeypatch.delenv(name)
     s = sv.Supervisor(cfg)
     assert isinstance(s.log, sv.Logger) and s.env == dict(os.environ)
+    # Run as the standalone executable: what it starts never gets the variables of PyInstaller's bootloader.
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", "/home/u/.local/bin/rouseabout")
+    monkeypatch.setenv("_MEIPASS2", "/tmp/_MEIx")
+    s = sv.Supervisor(cfg)
+    assert "_PYI_ARCHIVE_FILE" not in s.env and "_MEIPASS2" not in s.env and s.env["PATH"] == os.environ["PATH"]
+    given = {"PATH": "/bin", "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIx"}
+    assert sv.Supervisor(cfg, env=given).plain_env() == {"PATH": "/bin"}
 
 
 # -- login and Claude Code updates ---------------------------------------------------

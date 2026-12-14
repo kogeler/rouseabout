@@ -26,6 +26,7 @@ from rouseabout.config import (
     example_config,
     load_config,
     private_dir,
+    without_bootloader,
 )
 from rouseabout.discovery import HOME_REASON, in_scope, is_trusted
 from rouseabout.supervisor import (
@@ -608,7 +609,7 @@ def _config_after_commands(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None, out=None) -> int:
-    env = dict(os.environ) if env is None else env
+    env = without_bootloader(os.environ if env is None else env)  # what it runs gets it
     out = sys.stdout if out is None else out
     args = build_parser().parse_args(argv)
     args.config_explicit = args.config is not None

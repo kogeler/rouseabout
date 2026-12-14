@@ -35,6 +35,7 @@ from rouseabout.config import (
     UnsafeStateDir,
     load_config,
     private_dir,
+    without_bootloader,
     write_private,
 )
 from rouseabout.discovery import UNTRUSTED, DiscoveryError, discover, encode_project_path, labels, last_activity
@@ -281,7 +282,7 @@ class Supervisor:
     def __init__(self, cfg: Config, env: dict[str, str] | None = None, log=None,
                  clock=time.monotonic, wall=time.time, proc_root=Path("/proc"), run_cmd=subprocess.run):
         self.cfg = cfg
-        self.env = dict(os.environ) if env is None else env
+        self.env = without_bootloader(os.environ if env is None else env)
         self.log = log or Logger(cfg.supervisor.log_format)
         self.clock = clock
         self.wall = wall

@@ -150,7 +150,7 @@ def test_run_starts_supervisor(env, monkeypatch):
     seen = {}
     monkeypatch.setattr(cli.Supervisor, "run", lambda self: seen.setdefault("env", self.env))
     assert run_cli(env, "run") == (0, "")
-    assert seen["env"] is env
+    assert seen["env"] == env  # a copy, without the variables of PyInstaller's bootloader
 
     def busy(self):
         raise cli.AlreadyRunning("another supervisor (pid 7) already uses /run/x")
@@ -347,6 +347,11 @@ def test_main_defaults_and_module_entry(env, monkeypatch, capsys):
     monkeypatch.setattr(cli.os, "environ", env)
     assert cli.main(["config", "check"]) == 0
     assert "configuration ok" in capsys.readouterr().out
+    # The commands, and what they run, never get the variables of PyInstaller's bootloader.
+    seen = []
+    monkeypatch.setitem(cli.COMMANDS, "status", lambda cfg, args, env, out: seen.append(env) or 0)
+    assert cli.main(["status"], env={**env, "_PYI_ARCHIVE_FILE": "/x/rouseabout", "_MEIPASS2": "/tmp/_MEIx"}) == 0
+    assert seen == [env]
     monkeypatch.setattr(sys, "argv", ["rouseabout", "--version"])
     with pytest.raises(SystemExit) as exc:
         runpy.run_module("rouseabout", run_name="__main__")
