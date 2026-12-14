@@ -4,7 +4,8 @@ name: PR body
 
 # The end of a pull request's body: the CHANGELOG.md section of the version it releases, between
 # two markers (scripts/release_meta.py pr-body), written at every push, and again when the body is
-# edited (replaced as a whole, say): its own edits start no run. The rest is its author's.
+# edited (replaced as a whole, say): its own edits start no run. Nothing else belongs in the body
+# (CONTRIBUTING.md), but what is there is left as it is.
 on:
   pull_request:
     branches: [main]
