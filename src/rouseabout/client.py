@@ -46,12 +46,14 @@ rouseabout runs the Claude Code Remote Control servers of the projects on this m
   environment in the Claude app and starts a session there. Leave out
   `permission_mode` unless the user asks for one: the server then runs with the mode
   rouseabout is configured with, full access by default. Asking for another mode
-  restarts the server of an idle project.
-- `list_sessions`: the running servers, their memory, how long they have been idle and
-  when a started one closes by itself.
-- `stop_session`: stops the server of one started project, when the user asks for it
-  (it closes by itself once idle). Ask before using `force`: it interrupts work in
-  progress.
+  restarts the server of an idle project. Pass `keep_open: true` only when the user asks
+  for the project to stay open (not to close by itself when idle), `keep_open: false`
+  when they ask for it to close by itself again; otherwise leave it out.
+- `list_sessions`: the running servers, their memory, how long they have been idle,
+  when a started one closes by itself, or that it is kept open.
+- `stop_session`: stops the server of one started project, with every session in it,
+  when the user asks for it (it closes by itself once idle, unless it is kept open).
+  Ask before using `force`: it interrupts work in progress.
 - `restart_session`: restarts the server of one started project, or of all of them
   without a project, when the user asks for it (after they changed rouseabout's
   configuration, for example: it is read again first). Their sessions reconnect by
@@ -62,6 +64,12 @@ rouseabout runs the Claude Code Remote Control servers of the projects on this m
   included, only when the user asks for it, after they updated rouseabout for example:
   systemd starts it again within about half a minute. Ask before using `force`: it
   interrupts work in progress.
+
+A project's server serves several sessions at once: the user opens each of them in the
+Claude app, in the environment `start_session` returns, and they work side by side in
+the project's folder. `start_session` is needed once per project, not once per session.
+The tools see servers only, never single sessions: a server's idle time covers all of
+its sessions, and stopping or restarting it affects every one of them.
 
 When a project is not trusted, only the user can fix it, in a terminal:
 `rouseabout trust <path>`. A folder the tools do not list is not a project: rouseabout's
@@ -164,11 +172,12 @@ class Opened:
 
 def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None = None,
                  settings_fix: str | None = None, clock=time.monotonic, sleep=time.sleep,
-                 wall=time.time, mode: str | None = None, tool: bool = False) -> Opened:
+                 wall=time.time, mode: str | None = None, tool: bool = False, keep: bool | None = None) -> Opened:
     """Ask the supervisor to start the project `arg` names, and wait up to `timeout` (unless None)
     until its server is up. CliError when it was refused or failed. `settings_fix`: what to do
-    about a server whose settings file changed (default: `rouseabout restart`). `mode`, `tool`:
-    the permission mode asked for, and whether an MCP tool asks (see Supervisor.open_path)."""
+    about a server whose settings file changed (default: `rouseabout restart`). `mode`, `tool`,
+    `keep`: the permission mode asked for, whether an MCP tool asks, and whether the project is to be
+    kept open (see Supervisor.open_path)."""
     state = read_state(cfg)
     try:
         candidate = activation.resolve(arg, candidates_of(cfg), cfg.paths.home, cwd)
@@ -181,6 +190,8 @@ def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None 
         payload["permission_mode"] = mode
     if tool:
         payload["tool"] = True
+    if keep is not None:
+        payload["keep_open"] = keep
     request_id = request(cfg.paths.state_file, payload)
     poke(state)
     if timeout is None:
@@ -263,12 +274,13 @@ class LocalTools:
         # Names mean the same from any folder; a path is taken as from the home folder, as the hub does.
         opened = open_project(cfg, arguments["project"], hub.START_WAIT, cwd=cfg.paths.home,
                               settings_fix="stop it with force, then start it again", clock=self.clock,
-                              sleep=self.sleep, wall=self.wall, mode=arguments.get("permission_mode"), tool=True)
+                              sleep=self.sleep, wall=self.wall, mode=arguments.get("permission_mode"), tool=True,
+                              keep=arguments.get("keep_open"))
         if opened.project is None:
             project = next((p for p in state_projects(read_state(cfg)) if p["path"] == opened.path), {})
             return hub.still_starting(opened.label, project.get("environment"))
         return hub.started(opened.label, opened.project.get("environment"), opened.already,
-                           state_mode(opened.project))
+                           state_mode(opened.project), opened.project.get("keep_open") is True)
 
     def sessions(self, cfg: Config, arguments: dict[str, Any]) -> dict:
         return sessions_listing(read_state(cfg), self.wall())

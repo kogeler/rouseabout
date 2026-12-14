@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.0
+
+A project can stay open until you stop it, and the hub knows that one project's server serves several sessions at once.
+
+- `keep_open`, an optional argument of `start_session` (the hub's, and `rouseabout mcp`'s), and `rouseabout open --keep-open`: the project's server never closes for being idle (`idle_stop`) nor to make room under `max_servers`; it runs until it is stopped or stops being eligible, and still moves to a new Claude Code once idle. `keep_open: false` (`--no-keep-open`) lets it close once idle again; without either, a started project keeps its setting. It survives a service restart with the project (`open.json` keeps it; older versions read the file as before and ignore it). `start_session` returns it, `list_sessions` says `keep_open` (and gives no `closes_in_seconds` for such a project), `status` says `kept open`. The hub's instructions say to pass it only when the user asks.
+- Several sessions in one project: the hub's instructions, the tools' descriptions and `start_session`'s answer say that a project's server serves several sessions side by side, which the user starts in the app, in the same environment, without asking the hub again; that the tools see servers, not sessions; and that stopping or restarting a server affects every session in it. [The hub](https://github.com/kogeler/rouseabout/blob/main/doc/hub.md#several-sessions-in-one-project) explains how to keep a session's edits apart from the others in a git worktree of its own.
+
 ## 0.15.0
 
 The hub restarts itself when you ask it to, from the phone: its own Claude Code, so that a change to its settings applies, or all of rouseabout, after an update.

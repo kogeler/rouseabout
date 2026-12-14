@@ -488,6 +488,29 @@ def test_open_already_open(env, demand, kills):
                            act=lambda sup: demand_state(env, [running], handled=[sup.request()["id"]]))
     assert (code, text, sup.calls) == (0, 'web is already open as "old/web"\n', 1)
     assert queued_with_ids(state)[0]["action"] == "open"  # still sent: it refreshes the idle timer
+    assert "keep_open" not in queued_with_ids(state)[0]  # left as it is
+
+
+def test_open_keep_open(env, demand, kills):
+    """--keep-open and --no-keep-open go in the request; the supervisor's state says what holds."""
+    from rouseabout.config import default_state_file
+    state = demand_state(env, [])
+
+    def up(keep):
+        return lambda sup: demand_state(env, [project(demand["web"], "web", since=1.0, environment="work/web",
+                                                      opened_at=1.0, keep_open=keep)],
+                                        handled=[sup.request()["id"]])
+
+    code, text, _ = call(cli.cmd_open, env, "open", "web", "--keep-open", act=up(True))
+    assert (code, text) == (0, 'opened web as "work/web": pick it in the Claude app\n'
+                               "kept open: it does not close when idle (`rouseabout open --no-keep-open` to "
+                               "change that)\n")
+    assert queued_with_ids(state)[-1]["keep_open"] is True
+    for request in restart_dir(default_state_file(env)).iterdir():
+        request.unlink()
+    code, text, _ = call(cli.cmd_open, env, "open", "web", "--no-keep-open", act=up(False))
+    assert (code, text) == (0, 'opened web as "work/web": pick it in the Claude app\n')
+    assert queued_with_ids(state)[-1]["keep_open"] is False
 
 
 def test_open_of_a_project_served_by_hand_or_with_changed_settings(env, demand, kills):
@@ -599,6 +622,9 @@ def test_started_projects_in_list_status_dry_run_and_completion(env, demand, cap
     lines = run_cli(env, "status")[1].splitlines()
     assert lines[1].startswith("hub ") and lines[1].endswith(" · hub")
     assert lines[2].startswith("web ") and lines[2].endswith(" · started: closes after 4h 0m idle")
+    demand_state(env, [HUB, project(demand["web"], "web", opened_at=1.0, memory=None, keep_open=True)])
+    assert run_cli(env, "status")[1].splitlines()[2].endswith(" · started: kept open")
+    demand_state(env, [HUB, project(demand["web"], "web", opened_at=1.0, memory=None)])
     with open(cli.default_config_path(env), "a") as f:
         f.write('[supervisor]\nidle_stop = ""\n')
     assert run_cli(env, "status")[1].splitlines()[2].endswith(" · started")
@@ -696,8 +722,7 @@ def test_local_start_session(env, demand, kills):
     tools, sup = local(env, up)
     assert use(tools, "start_session", project="~/projects/work/web") == {  # a path: from the home folder
         "project": "web", "environment": "work/web", "already_open": False, "status": "running",
-        "permission_mode": "bypassPermissions",
-        "next": "pick this environment in the Claude app and start a session there"}
+        "permission_mode": "bypassPermissions", "keep_open": False, "next": hub.STARTED_NEXT}
     assert sup.calls == 1 and kills == [(4242, signal.SIGUSR1)]
     # No mode asked for: the supervisor picks [hub].permission_mode for a new project.
     assert {k: v for k, v in asked[-1].items() if k != "id"} == {
@@ -706,6 +731,20 @@ def test_local_start_session(env, demand, kills):
     assert asked[-1]["permission_mode"] == "plan"
     assert use(tools, "start_session", project="web", permission_mode="yolo") == (
         "error: permission_mode must be one of: bypassPermissions, acceptEdits, auto, default, plan, dontAsk")
+    # keep_open goes in the request as asked; what is returned is what the supervisor says.
+    assert "keep_open" not in asked[-1]
+
+    def kept(sup):
+        asked.append(sup.request())
+        demand_state(env, [project(demand["web"], "web", since=sup.now - 5, environment="work/web",
+                                   opened_at=1.0, keep_open=True)], handled=[sup.request()["id"]])
+
+    tools, _ = local(env, kept)
+    assert use(tools, "start_session", project="web", keep_open=True)["keep_open"] is True
+    assert asked[-1]["keep_open"] is True
+    use(tools, "start_session", project="web", keep_open=False)
+    assert asked[-1]["keep_open"] is False
+    assert use(tools, "start_session", project="web", keep_open="yes") == "error: keep_open must be a boolean"
     from rouseabout.activation import open_file, save_open
     from rouseabout.config import default_state_file
     save_open(open_file(default_state_file(env)), {demand["web"]: 1.0})
@@ -748,7 +787,11 @@ def test_local_list_and_stop_sessions(env, demand, kills):
         "name": "web", "path": str(demand["web"]), "state": "open", "environment": "work/web", "status": "running",
         "pid": 7, "up_seconds": 100, "memory_mib": 300, "idle_seconds": 60, "working": False,
         "claude_version": None, "outdated": False, "permission_mode": "from Claude Code's settings",
-        "closes_in_seconds": 3540}
+        "keep_open": False, "closes_in_seconds": 3540}
+    # Kept open: it never closes by itself.
+    demand_state(env, [HUB, {**web, "keep_open": True}], idle_stop=3600)
+    kept = use(tools, "list_sessions")["sessions"][1]
+    assert kept["keep_open"] is True and "closes_in_seconds" not in kept
     # A supervisor that does not say (no options), or a server started by hand: unknown.
     demand_state(env, [{**web, "options": None}, project(demand["api"], "work/api", status="served manually",
                                                          options={"permission_mode": "plan"})])

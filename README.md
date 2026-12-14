@@ -23,7 +23,7 @@ Remote Control serves one folder per process, and the Claude app can only pick a
 - 💬 **Claude Code runs Claude Code.** Ask in plain words; the hub starts, lists, restarts and stops the others through Claude Code's own Remote Control. Nothing to install on your phone but the Claude app.
 - 📱 **Any trusted project, on demand.** Every folder you trusted under your project roots, by name: `api`, or `work/api`.
 - 🔒 **A hub that can do nothing else.** Only the folders you trusted, and no shell, no files, no web: six tools to list, start, track, restart and stop projects, and to restart itself.
-- 🪶 **Cheap when idle.** Unused projects close by themselves after 4 idle hours; nothing to declare per project.
+- 🪶 **Cheap when idle.** Unused projects close by themselves after 4 idle hours, unless you ask to keep one open; nothing to declare per project.
 - 🛡️ **Nothing escapes it.** Crashes restart with backoff, a watchdog restarts a hung supervisor, every process a server starts is tracked.
 - 🔄 **Update-aware.** Servers move to a new Claude Code once their sessions are idle.
 - 📦 **One small service.** A systemd user unit, the Python standard library only, or a single standalone executable.

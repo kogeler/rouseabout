@@ -60,9 +60,10 @@ rouseabout doctor        # claude, both logins, Remote Control, the service, the
 Open the Claude app (or Claude desktop, or claude.ai/code): the environment **hub** is there. Start a session in it and ask:
 
 - "what can I start?" (`list_projects`)
-- "start work/api" (`start_session`): a few seconds later it names the new environment; pick it and start a session there
+- "start work/api" (`start_session`): a few seconds later it names the new environment; pick it and start a session there. More sessions in that project: start them there too, without asking the hub again ([Several sessions in one project](hub.md#several-sessions-in-one-project))
 - "what is running?" (`list_sessions`)
+- "keep work/api open" (`start_session` with `keep_open`): it no longer closes by itself
 - "stop work/api" (`stop_session`)
 - "restart yourself" (`restart_hub`), after you changed its settings; "restart rouseabout" (`restart_hub` with `service`), after you updated it
 
-A started project closes by itself after `idle_stop` (4 hours) without activity. Over SSH, `rouseabout open work/api` and `rouseabout close work/api` do the same. See [The hub](hub.md) for what the hub may do, and [Commands](commands.md) for the rest.
+A started project closes by itself after `idle_stop` (4 hours) without activity, unless you asked to keep it open. Over SSH, `rouseabout open work/api` and `rouseabout close work/api` do the same. See [The hub](hub.md) for what the hub may do, and [Commands](commands.md) for the rest.

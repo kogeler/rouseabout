@@ -873,6 +873,68 @@ def test_idle_started_servers_are_closed(on_demand, home):
     assert a in off.children
 
 
+def test_kept_open_projects_never_close_by_themselves(on_demand, home, projects):
+    """keep_open: never closed for being idle, nor to make room; it survives a restart of the service."""
+    c = projects.add("gamma", age=10 * 3600)
+    s = on_demand('idle_stop = "2h"\nidle_after = "10m"\n[discovery]\nmax_servers = 3\n')
+    a, b = home / "projects" / "alpha", home / "projects" / "beta"
+    s.step()
+    assert s.tool_open("alpha", keep=True)["keep_open"] is True
+    assert s.tool_open("beta")["keep_open"] is False
+    assert "started on request (permission mode: bypassPermissions; kept open)" in s.rec.messages("alpha")
+    assert open_json(s) == {str(a): {"at": s.base, "mode": "bypassPermissions", "keep": True},
+                            str(b): {"at": s.base, "mode": "bypassPermissions"}}
+    s.step()
+    sessions = {x["name"]: x for x in s.tool_sessions()["sessions"]}
+    assert sessions["alpha"]["keep_open"] is True and "closes_in_seconds" not in sessions["alpha"]
+    assert sessions["beta"]["keep_open"] is False
+    assert sessions["beta"]["closes_in_seconds"] == 2 * 3600 - sessions["beta"]["idle_seconds"]
+    assert state_of(s)["projects"][0]["keep_open"] is False  # the hub: it always runs anyway
+    # Idle past idle_stop: only the one not kept open closes.
+    s.now["t"] += 3 * 3600
+    s.clock.now += sv.IDLE_CHECK_EVERY
+    s.step()
+    assert set(s.opened) == {a} and a in s.children and b not in s.children
+    # max_servers: never closed to make room, even when idle longest.
+    assert s.open_path(b) is None
+    s.step()
+    assert s.open_path(c) == ("max_servers (3) reached and no started project is idle (the ones kept open are "
+                              "never closed to make room)")
+    s.now["t"] += 3600
+    assert s.open_path(c) is None
+    assert set(s.opened) == {a, c} and "closed to make room for gamma" in s.rec.messages("beta")
+    s.cfg.discovery.max_servers = 2  # lowered: gamma, waiting to start, gives way; alpha stays
+    s.sync()
+    assert set(s.opened) == {a} and "closed: max_servers (2) reached" in s.rec.messages("gamma")
+    s.cfg.discovery.max_servers = 1
+    s.sync()
+    assert set(s.opened) == {a} and s.over_limit is True
+    assert "more servers than max_servers (1): the ones whose sessions work close once idle, the ones kept open " \
+           "stay" in s.rec.messages()
+    s.shutdown()
+    # A restart of the service keeps it; a request without keep_open leaves it as it is.
+    again = on_demand('idle_stop = "2h"\n')
+    assert again.kept == {a}
+    again.step()
+    again.tool_open("alpha")
+    assert again.kept == {a}
+    again.tool_open("alpha", keep=False)
+    assert again.kept == set() and open_json(again) == {str(a): {"at": again.base, "mode": "bypassPermissions"}}
+    assert "no longer kept open: it closes once idle" in again.rec.messages("alpha")
+    again.tool_open("alpha", keep=True)
+    assert "kept open: it does not close when idle" in again.rec.messages("alpha")
+    ask(again, "open", b, keep_open=True)  # `rouseabout open --keep-open`, or `rouseabout mcp`
+    again.step()
+    assert again.kept == {a, b}
+    # Gone with the project: closed on request, or no longer eligible.
+    again.tool_stop("beta", True)
+    assert again.kept == {a}
+    projects.data[str(a)] = {"hasTrustDialogAccepted": False}
+    projects.write()
+    again.sync()
+    assert again.kept == set() and open_json(again) == {}
+
+
 # -- the hub (master) ------------------------------------------------------------------
 def test_hub_runs_restricted_in_its_own_folder_and_configuration(on_demand, home, fake_claude):
     _, log = fake_claude
@@ -1181,12 +1243,12 @@ def test_start_track_and_stop(on_demand, home):
     s.step()
     assert tools.start({"project": "alpha"}) == {
         "project": "alpha", "environment": "alpha", "already_open": False, "status": "running",
-        "permission_mode": "bypassPermissions",
-        "next": "pick this environment in the Claude app and start a session there"}
+        "permission_mode": "bypassPermissions", "keep_open": False, "next": hubmod.STARTED_NEXT}
     assert tools.start({"project": str(home / "projects" / "alpha")})["already_open"] is True
     sessions = s.tool_sessions()["sessions"]
     assert [(x["name"], x["state"]) for x in sessions] == [("hub", "hub"), ("alpha", "open")]
-    assert "closes_in_seconds" not in sessions[0]
+    assert "closes_in_seconds" not in sessions[0] and "keep_open" not in sessions[0]
+    assert sessions[1]["keep_open"] is False
     assert sessions[1]["closes_in_seconds"] == 4 * 3600 - sessions[1]["idle_seconds"]
     assert sessions[1]["up_seconds"] >= 3 and sessions[1]["pid"] and sessions[1]["working"] is False
     s.now["t"] += 5 * 3600
@@ -1250,8 +1312,10 @@ def test_permission_modes(on_demand, home, tmp_path):
     ask(s, "open", a, permission_mode="yolo")
     ask(s, "open", a, permission_mode=["plan"])
     ask(s, "open", a, tool="yes")
+    ask(s, "open", a, keep_open="yes")
     s.step()
-    assert [r["reason"] for r in state_of(s)["rejected"]] == ["malformed request: permission_mode or tool"] * 3
+    assert [r["reason"] for r in state_of(s)["rejected"]] == [
+        "malformed request: permission_mode, tool or keep_open"] * 4
     # A request from `rouseabout mcp` (tool) for a new project, and one with a mode.
     ask(s, "open", b, tool=True)
     s.step()

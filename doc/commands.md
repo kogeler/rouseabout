@@ -7,7 +7,7 @@
 | Command | What it does |
 | --- | --- |
 | `list [--json]` | Every project found: `open` (started), `avail` (can be started) or `skip`, with the reason |
-| `open <name\|path> [--no-wait] [--timeout S]` | Starts a project's server, as the hub's `start_session` does, and waits (30 s by default) until the supervisor has handled the request and the server has been up for a few seconds; prints the environment name to pick in the app (the one the server runs with) |
+| `open <name\|path> [--keep-open\|--no-keep-open] [--no-wait] [--timeout S]` | Starts a project's server, as the hub's `start_session` does, and waits (30 s by default) until the supervisor has handled the request and the server has been up for a few seconds; prints the environment name to pick in the app (the one the server runs with). `--keep-open`: it never closes for being idle, nor to make room, until `close`; `--no-keep-open`: it closes once idle again; without either, a started project keeps its setting ([The hub](hub.md#started-projects)) |
 | `close <name\|path> [--force]` | Stops a started project; refused while its sessions work, unless `--force`. A server you started by hand there keeps running: the project is only forgotten |
 | `restart <name\|path>`, `restart --all` | Restarts servers (`restart hub` for the hub, `--all` for every server, the hub included). Work in progress in their sessions is interrupted. A server started by hand is not restarted |
 | `mcp` | Serves the hub's tools over stdio to an MCP client of the machine (`claude mcp add rouseabout -- rouseabout mcp`), through the running supervisor. See [The hub](hub.md#the-same-tools-for-mcp-clients-on-the-machine) |
@@ -19,7 +19,7 @@ A project is named by the shortest end of its path that no other project (nor th
 
 | Command | What it does |
 | --- | --- |
-| `status [--json]` | The supervisor, which Claude Code it runs, and each server: status, pid, uptime, memory (its sessions included), restarts, last error, pending changes (options, or a settings file changed since it started), when a started one closes |
+| `status [--json]` | The supervisor, which Claude Code it runs, and each server: status, pid, uptime, memory (its sessions included), restarts, last error, pending changes (options, or a settings file changed since it started), when a started one closes (or that it is kept open) |
 | `reload [--apply]` | Reloads the configuration and runs discovery; `--apply` also restarts the servers whose options or settings file changed |
 | `run [--dry-run]` | Runs the supervisor in the foreground (what the service does); `--dry-run` prints the commands of the hub and the started projects |
 
