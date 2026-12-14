@@ -17,7 +17,16 @@ from rouseabout.config import (
     example_config,
     expand,
     load_config,
+    without_bootloader,
 )
+
+
+def test_without_bootloader():
+    """What PyInstaller's bootloader sets for the standalone executable's own process stays there."""
+    env = {"PATH": "/bin", "_PYI_ARCHIVE_FILE": "/x/rouseabout", "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIx",
+           "_PYI_PARENT_PROCESS_LEVEL": "1", "_MEIPASS2": "/tmp/_MEIy", "MY_PYI_": "kept", "_PYI": "kept"}
+    assert without_bootloader(env) == {"PATH": "/bin", "MY_PYI_": "kept", "_PYI": "kept"}
+    assert "_PYI_ARCHIVE_FILE" in env  # a copy: what it was given is left as it is
 
 
 # -- units -------------------------------------------------------------------

@@ -55,6 +55,7 @@ case "$1" in
 esac
 printf '%s\\n' "$*" >> "$LOG"
 printf 'LD_LIBRARY_PATH=%s\\n' "${{LD_LIBRARY_PATH-<unset>}}" >> "$LOG"
+printf 'BOOTLOADER=%s\\n' "$(env | grep -e '^_PYI_' -e '^_MEIPASS2=' | cut -d= -f1 | tr '\\n' ' ')" >> "$LOG"
 printf 'MCP %s %s %s %s\\n' "$PWD" "${{ROUSEABOUT_MCP_URL-<unset>}}" "${{ROUSEABOUT_MCP_TOKEN-<unset>}}" \
     "${{CLAUDE_CONFIG_DIR-<unset>}}" >> "$LOG"
 printf '\\033[1A\\033[J· Ready · smoke\\n'
@@ -161,6 +162,9 @@ class Sandbox:
             fail(f"the fake claude was not started as a Remote Control server:\n{log}")
         if "LD_LIBRARY_PATH=<unset>" not in log:
             fail(f"the bundled libraries leaked into the server's environment:\n{log}")
+        leaked = [line for line in log.splitlines() if line.startswith("BOOTLOADER=") and line != "BOOTLOADER="]
+        if leaked or "BOOTLOADER=" not in log.splitlines():
+            fail(f"the variables of PyInstaller's bootloader leaked into the server's environment: {leaked}")
         print(f"ok {name} served by pid {pid}")
         return pid
 

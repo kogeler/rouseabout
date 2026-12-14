@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from importlib import resources
 from pathlib import Path
@@ -35,6 +36,9 @@ RESERVED_ENV_PREFIX = "ROUSEABOUT_"
 RESERVED_ENV = ("NOTIFY_SOCKET", "WATCHDOG_PID", "WATCHDOG_USEC")
 # Where Claude Code keeps its configuration when it is not ~/.claude.json and ~/.claude/.
 CONFIG_DIR_VAR = "CLAUDE_CONFIG_DIR"
+# What the bootloader of PyInstaller sets in the process of the standalone executable, for itself:
+# _PYI_* (_PYI_ARCHIVE_FILE, _PYI_APPLICATION_HOME_DIR...), and _MEIPASS2 before PyInstaller 6.
+BOOTLOADER_PREFIX, BOOTLOADER_VARS = "_PYI_", ("_MEIPASS2",)
 
 
 class ConfigError(ValueError):
@@ -43,6 +47,14 @@ class ConfigError(ValueError):
 
 class UnsafeStateDir(OSError):
     """The state folder could be controlled by another user."""
+
+
+def without_bootloader(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` without the variables of PyInstaller's bootloader: rouseabout's own environment, as what it
+    starts gets it. With them, the standalone executable started from that process (a server's session
+    running `rouseabout`, the `config check` of restart_hub) takes itself for the running one and runs
+    the code that one unpacked: the version before an update, not the file on disk."""
+    return {k: v for k, v in env.items() if not k.startswith(BOOTLOADER_PREFIX) and k not in BOOTLOADER_VARS}
 
 
 @dataclass(frozen=True)

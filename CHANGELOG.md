@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+`rouseabout` run in a project's session runs the file on disk, not the running service's copy.
+
+- The standalone executable passed the variables of PyInstaller's bootloader (`_PYI_ARCHIVE_FILE`, `_PYI_APPLICATION_HOME_DIR`…) to everything it started: the servers, their sessions and what those run, and the `config check` of `restart_hub`. A `rouseabout` started there took itself for the running one and ran the code that one had unpacked. After an update, `rouseabout --version`, `doctor` and the other commands run in a session were the old version until the service restarted, and `restart_hub` with `service` checked the configuration with the old version, not the new one. The supervisor no longer passes them on, nor does the CLI to what it runs.
+
 ## 0.16.0
 
 A project can stay open until you stop it, and the hub knows that one project's server serves several sessions at once.
