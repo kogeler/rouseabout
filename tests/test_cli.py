@@ -109,7 +109,7 @@ def test_status_empty_and_not_running(env, capsys):
         "Claude Code not found: Claude Code (claude) not found in /usr/bin")
 
 
-def test_list_and_dry_run(env, projects, home):
+def test_list_and_dry_run(env, projects, home, server_launch):
     ok = projects.add("ok")
     raw = projects.add("raw", trust=False)
     code, text = run_cli(env, "list")
@@ -126,7 +126,7 @@ def test_list_and_dry_run(env, projects, home):
                     f"--settings {cfg.paths.hub_settings} --no-chrome\n")
 
 
-def test_claude_is_found_with_the_installed_units_path(env, projects, tmp_path):
+def test_claude_is_found_with_the_installed_units_path(env, projects, tmp_path, server_launch):
     """As the service finds it: `login`, `trust` and `--dry-run` must run the same claude."""
     from rouseabout import service
     unit_bin = tmp_path / "unit-bin"

@@ -276,13 +276,14 @@ def test_extra_args_safe_flags_and_allow_bypass(load):
 
 
 def test_hub_options_are_fixed(load):
-    cfg = load('[defaults]\npermission_mode = "bypassPermissions"\nallow_bypass = true\ncapacity = 4\n'
-               'settings = "/s.json"\nenv = { A = "1" }\nextra_args = ["--verbose"]\ncreate_session = false\n'
+    cfg = load('[defaults]\nlaunch = "server"\npermission_mode = "bypassPermissions"\nallow_bypass = true\n'
+               'capacity = 4\nsettings = "/s.json"\nenv = { A = "1" }\n'
+               'extra_args = ["--verbose"]\ncreate_session = false\n'
                'memory_dir = "/m/{name}"\n[hub]\nname = "{host}/hub"\n')
     # [defaults] cannot loosen the master's options.
     assert cfg.hub_options() == ServerOptions(
-        permission_mode="dontAsk", spawn="same-dir", capacity=4, chrome="off", name_template="{host}/hub",
-        settings=str(cfg.paths.hub_settings), create_session=False)
+        launch="server", permission_mode="dontAsk", spawn="same-dir", capacity=4, chrome="off",
+        name_template="{host}/hub", settings=str(cfg.paths.hub_settings), create_session=False)
 
 
 def test_config_file_that_cannot_be_read(env, config_file):

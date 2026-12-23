@@ -143,7 +143,7 @@ def unit() -> dict[str, str]:
 
 
 def hub_running(timeout: float = 90) -> bool:
-    """The hub's server up (the fake says Ready): the service can run it, so the login took."""
+    """The hub's server up (the fake is connected): the service can run it, so the login took."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         done = subprocess.run([str(ROUSEABOUT), "status", "--json"], capture_output=True, text=True)
@@ -151,7 +151,9 @@ def hub_running(timeout: float = 90) -> bool:
             projects = json.loads(done.stdout)["projects"]
         except (ValueError, KeyError):
             projects = []
-        if any(p.get("hub") and p.get("status") == "running" and p.get("pid") for p in projects):
+        # Its chat connected, when it runs one (not the older release, whose hub is a server)
+        if any(p.get("hub") and p.get("status") == "running" and p.get("pid")
+               and (p.get("chats") is None or [c["connected"] for c in p["chats"]] == [True]) for p in projects):
             return True
         time.sleep(1)
     return False

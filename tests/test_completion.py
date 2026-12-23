@@ -57,7 +57,7 @@ def test_values_paths_and_projects(tmp_path):
     assert complete(tmp_path, "restart", "a") == ["alpha"]
     assert complete(tmp_path, "close", "b") == ["beta"]
     assert complete(tmp_path, "open", "w") == ["work/api", "web"]
-    assert complete(tmp_path, "open", "--n") == ["--no-keep-open", "--no-wait"]
+    assert complete(tmp_path, "open", "--n") == ["--no-keep-open", "--new-chat", "--no-wait"]
     assert complete(tmp_path, "trust", "dir") == ["dir-a"]
     assert complete(tmp_path, "login", "--s") == ["--sso"]
     assert sorted(complete(tmp_path, "--config", "r")) == ["rc.bash", "rouseabout"]

@@ -24,6 +24,8 @@ PERMISSION_MODES = ("default", "acceptEdits", "auto", "dontAsk", "plan", "bypass
 SAFE_EXTRA_FLAGS = ("--verbose", "-v", "--debug", "-d", "--debug-file", "--remote-control-session-name-prefix",
                     "--create-session-in-dir", "--no-create-session-in-dir")
 SPAWN_MODES = ("same-dir", "worktree")
+# How a project runs: interactive chats (`claude --remote-control`), or a `claude remote-control` server.
+LAUNCH_MODES = ("chat", "server")
 CHROME_MODES = ("", "on", "off")
 LOG_FORMATS = ("text", "json")
 UPDATE_MODES = ("idle", "off")
@@ -59,8 +61,9 @@ def without_bootloader(env: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class ServerOptions:
-    """Options of one `claude remote-control` server."""
+    """Options of one project's server: a host of chats, or `claude remote-control` (see launch)."""
 
+    launch: str = "chat"
     permission_mode: str = ""
     spawn: str = "same-dir"
     capacity: int = 32
@@ -138,6 +141,11 @@ class Paths:
         return self.data_dir / "claude"
 
     @property
+    def hub_chats(self) -> Path:
+        """The hub's chat (launch = "chat"), kept across reboots: always the same one in the Claude app."""
+        return self.data_dir / "hub-chats.json"
+
+    @property
     def setup_dir(self) -> Path:
         """An empty folder of rouseabout's own, where `login` has the person enable Remote Control
         in their own Claude configuration (whatever projects they have)."""
@@ -157,12 +165,15 @@ class Config:
     supervisor: SupervisorOptions
     hub: HubOptions = field(default_factory=HubOptions)
 
-    def hub_options(self) -> ServerOptions:
-        """Fixed by rouseabout (hub sessions may only use the supervisor's MCP tools), but for `capacity`
-        and `create_session`, which change no right and follow [defaults]."""
-        return ServerOptions(permission_mode="dontAsk", spawn="same-dir", capacity=self.defaults.capacity,
-                             settings=str(self.paths.hub_settings), chrome="off", name_template=self.hub.name,
-                             create_session=self.defaults.create_session)
+    def hub_options(self, launch: str = "") -> ServerOptions:
+        """Fixed by rouseabout (hub sessions may only use the supervisor's MCP tools), but for `launch`
+        (unless given), `capacity` and `create_session`, which change no right and follow [defaults].
+        A chat has tools that the hub's probe, a print-mode session, does not see: only Read is left."""
+        launch = launch or self.defaults.launch
+        return ServerOptions(launch=launch, permission_mode="dontAsk", spawn="same-dir",
+                             capacity=self.defaults.capacity, settings=str(self.paths.hub_settings), chrome="off",
+                             name_template=self.hub.name, create_session=self.defaults.create_session,
+                             extra_args=("--tools=Read",) if launch == "chat" else ())
 
     def person_env(self, env: dict[str, str]) -> dict[str, str]:
         """The environment of the person's own Claude Code (trust, login, projects' servers): the
@@ -428,6 +439,7 @@ def _marker(v):
 def _server_options(table: _Table, home: Path) -> dict[str, Any]:
     out: dict[str, Any] = {}
     specs = {
+        "launch": _choice(LAUNCH_MODES),
         "permission_mode": _mode,
         "spawn": _choice(SPAWN_MODES),
         "capacity": _int(1),

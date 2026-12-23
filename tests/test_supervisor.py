@@ -17,6 +17,8 @@ from conftest import FAKE_PID, Clock, Recorder, calls, fake_proc, wait_for
 from rouseabout import supervisor as sv
 from rouseabout.config import ServerOptions
 
+pytestmark = pytest.mark.usefixtures("server_launch")
+
 
 @pytest.fixture
 def make_sup(env, load, projects, fake_claude, tmp_path):
@@ -1324,7 +1326,7 @@ def test_permission_modes(on_demand, home, tmp_path):
     ask(s, "open", a, keep_open="yes")
     s.step()
     assert [r["reason"] for r in state_of(s)["rejected"]] == [
-        "malformed request: permission_mode, tool or keep_open"] * 4
+        "malformed request: permission_mode, tool, keep_open, new_chat or chat_name"] * 4
     # A request from `rouseabout mcp` (tool) for a new project, and one with a mode.
     ask(s, "open", b, tool=True)
     s.step()

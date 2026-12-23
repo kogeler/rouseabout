@@ -33,19 +33,20 @@ project_marker = ".git" # only the ones holding a .git entry
 
 ## [defaults]: options of every project's server
 
-The hub's options are fixed and ignore these, but for `capacity` and `create_session`, which change no right.
+The hub's options are fixed and ignore these, but for `launch`, `capacity` and `create_session`, which change no right.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `launch` | `"chat"` | How the hub and every project run in the Claude app. `"chat"`: as chats of an interactive Claude Code (`claude --remote-control`), each in the app's session list. `"server"`: as one `claude remote-control` server, an environment where you start sessions from the app yourself, as before 0.17.0. See [Chats or a server](how-it-works.md#chats-or-a-server) |
 | `permission_mode` | `""` | `""` keeps this machine's Claude Code settings. Otherwise `default`, `acceptEdits`, `auto`, `dontAsk`, `plan` or `bypassPermissions` (which also needs `allow_bypass = true`). Projects started from the hub or `rouseabout mcp` use `[hub].permission_mode` instead |
-| `spawn` | `"same-dir"` | `"same-dir"`: sessions share the project folder. `"worktree"`: each new session gets its own git worktree |
+| `spawn` | `"same-dir"` | `"same-dir"`: sessions share the project folder. `"worktree"`: each new session gets its own git worktree (the first one stays in the folder) |
 | `capacity` | `32` | Maximum concurrent sessions per project |
 | `settings` | `""` | Settings file passed with `--settings`, absolute or `~/…`. Keep it where sessions cannot write. Claude Code reads it once: after a change, `status` flags the servers and `reload --apply` restarts them |
 | `memory_dir` | `""` | Folder of each project's Claude Code auto memory, absolute or `~/…`. Fields: `{name}`, `{parent}`, `{host}`, e.g. `"~/claude-memory/{name}"`; created when missing. `""` leaves it where Claude Code keeps it. Claude Code gets it as `autoMemoryDirectory` in a settings file that rouseabout writes for each server before it starts, in its runtime folder (`settings/`), with the contents of `settings` if set: `claude remote-control` takes one settings file. With a settings file, Remote Control no longer turns on auto-compact and auto mode for the sessions ahead of this machine's own settings (`claude remote-control --help`). A change applies when a server restarts |
 | `chrome` | `""` | Claude in Chrome for new sessions: `""` (machine setting), `"on"` or `"off"` |
 | `name_template` | `"{name}"` | Environment name in the app. Fields: `{name}`, `{parent}`, `{host}` |
-| `create_session` | `true` | Keep one session open in the folder; `false` passes `--no-create-session-in-dir` (the app starts sessions itself, and an idle server uses less memory) |
-| `extra_args` | `[]` | Arguments appended to `claude remote-control`. Without `allow_bypass`, only `-v`/`--verbose`, `-d`/`--debug[=filter]`, `--debug-file`, `--remote-control-session-name-prefix`, `--[no-]create-session-in-dir` |
+| `create_session` | `true` | With `launch = "server"`: keep one session open in the folder; `false` passes `--no-create-session-in-dir` (the app starts sessions itself, and an idle server uses less memory) |
+| `extra_args` | `[]` | Arguments appended to the `claude` command (`launch = "chat"` leaves out `-v` and `--[no-]create-session-in-dir`). Without `allow_bypass`, only `-v`/`--verbose`, `-d`/`--debug[=filter]`, `--debug-file`, `--remote-control-session-name-prefix`, `--[no-]create-session-in-dir` |
 | `env` | `{}` | Extra environment variables for the server and its sessions, which can read them: no secrets. `ROUSEABOUT_*`, `NOTIFY_SOCKET` and `WATCHDOG_*` are refused (rouseabout's marks, the hub's MCP access, systemd's socket). `CLAUDE_CONFIG_DIR` (absolute or `~/…`) gives the projects another Claude configuration: discovery, idle checks, `trust` and `login` then use it too. The service's own `CLAUDE_CONFIG_DIR`, or your shell's, is never used for projects. Example: `{ CLAUDE_CODE_AUTO_COMPACT_WINDOW = "1000000" }` lets the sessions use the full 1M context window before they compact (Claude Code's `auto` window is 400K on the current 1M models). A change applies when a server restarts: `restart_session` from the hub, or `rouseabout reload --apply` |
 | `allow_bypass` | `false` | Allows `bypassPermissions` and any `extra_args` flag |
 

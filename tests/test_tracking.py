@@ -18,6 +18,7 @@ from rouseabout import supervisor as sv
 from rouseabout.activation import open_file, save_open
 
 PROC = Path("/proc")
+pytestmark = pytest.mark.usefixtures("server_launch")
 
 
 class Tracked:
@@ -301,7 +302,7 @@ def test_supervisor_killed_then_started_again(env, load, fake_claude, projects, 
     alpha = projects.add("alpha")
     config = tmp_path / "rc.toml"
     config.write_text(f'[discovery]\nroots = ["~/projects"]\n[supervisor]\nclaude_bin = "{script}"\n'
-                      'stop_timeout = "2s"\n')
+                      'stop_timeout = "2s"\n[defaults]\nlaunch = "server"\n')
     cfg = load(None)
     full_env = {**os.environ, **env, "FAKE_SESSION": "command", "FAKE_LOG": str(log),
                 "PYTHONPATH": str(Path(sv.__file__).parents[1])}

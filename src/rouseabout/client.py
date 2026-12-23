@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rouseabout import activation, hub, mcp
+from rouseabout import activation, chats, hub, mcp
 from rouseabout.config import Config, ConfigError, UnsafeStateDir, private_dir
 from rouseabout.discovery import DiscoveryError, discover
 from rouseabout.supervisor import (
@@ -52,7 +52,8 @@ rouseabout runs the Claude Code Remote Control servers of the projects on this m
 - `list_sessions`: the running servers, their memory, how long they have been idle,
   when a started one closes by itself, or that it is kept open.
 - `stop_session`: stops the server of one started project, with every session in it,
-  when the user asks for it (it closes by itself once idle, unless it is kept open).
+  when the user asks for it (it closes by itself once idle, unless it is kept open);
+  with `chat`, only that one of its chats.
   Ask before using `force`: it interrupts work in progress.
 - `restart_session`: restarts the server of one started project, or of all of them
   without a project, when the user asks for it (after they changed rouseabout's
@@ -65,11 +66,12 @@ rouseabout runs the Claude Code Remote Control servers of the projects on this m
   systemd starts it again within about half a minute. Ask before using `force`: it
   interrupts work in progress.
 
-A project's server serves several sessions at once: the user opens each of them in the
-Claude app, in the environment `start_session` returns, and they work side by side in
-the project's folder. `start_session` is needed once per project, not once per session.
-The tools see servers only, never single sessions: a server's idle time covers all of
-its sessions, and stopping or restarting it affects every one of them.
+A project can hold several sessions at once, side by side in its folder. When it has
+`chats`, each is in the Claude app's session list under its name: one more is started with
+`start_session` and `new_chat`, or `chat_name` for a name of the user's choice. Without
+`chats`, the user starts more sessions in the app, in the environment `start_session`
+returns. A server's idle time covers all of its sessions, and stopping or restarting it
+affects every one of them.
 
 When a project is not trusted, only the user can fix it, in a terminal:
 `rouseabout trust <path>`. A folder the tools do not list is not a project: rouseabout's
@@ -172,12 +174,13 @@ class Opened:
 
 def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None = None,
                  settings_fix: str | None = None, clock=time.monotonic, sleep=time.sleep,
-                 wall=time.time, mode: str | None = None, tool: bool = False, keep: bool | None = None) -> Opened:
+                 wall=time.time, mode: str | None = None, tool: bool = False, keep: bool | None = None,
+                 new_chat: bool = False, chat_name: str | None = None) -> Opened:
     """Ask the supervisor to start the project `arg` names, and wait up to `timeout` (unless None)
     until its server is up. CliError when it was refused or failed. `settings_fix`: what to do
     about a server whose settings file changed (default: `rouseabout restart`). `mode`, `tool`,
-    `keep`: the permission mode asked for, whether an MCP tool asks, and whether the project is to be
-    kept open (see Supervisor.open_path)."""
+    `keep`, `new_chat`, `chat_name`: the permission mode asked for, whether an MCP tool asks, whether the project
+    is to be kept open, whether one more chat is asked for, and its name (see Supervisor.open_path)."""
     state = read_state(cfg)
     try:
         candidate = activation.resolve(arg, candidates_of(cfg), cfg.paths.home, cwd)
@@ -192,6 +195,14 @@ def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None 
         payload["tool"] = True
     if keep is not None:
         payload["keep_open"] = keep
+    wanted = 1
+    if new_chat:
+        payload["new_chat"] = True
+    if chat_name is not None:
+        payload["chat_name"] = chat_name
+    if new_chat or chat_name is not None:
+        now = next((p for p in state_projects(state) if p["path"] == opened.path), {})
+        wanted = len(now.get("chats") or []) + 1
     request_id = request(cfg.paths.state_file, payload)
     poke(state)
     if timeout is None:
@@ -206,7 +217,7 @@ def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None 
             return None
         # A handled request lists its project: one missing was closed since (to make room, or by hand).
         project = next((p for p in state_projects(current) if p["path"] == opened.path), None)
-        state = server_state(project, asked, wall(), fix)
+        state = server_state(project, asked, wall(), fix, wanted)
         return project if state == "running" else None if state == "starting" else state
 
     result = wait_state(cfg, timeout, check, clock, sleep)
@@ -236,6 +247,22 @@ def close_project(cfg: Config, state: dict, project: dict, force: bool, clock=ti
     if result:
         raise CliError(f"cannot close {label}: {result}")
     return result is not None
+
+
+def close_chat(cfg: Config, state: dict, project: dict, chat: str, force: bool, clock=time.monotonic,
+               sleep=time.sleep) -> None:
+    """Ask the supervisor to close one chat of a started project. CliError when it refused."""
+    request_id = request(cfg.paths.state_file, {"action": "close", "path": project["path"], "chat": chat,
+                                                 "force": force})
+    poke(state)
+    handled = wait_state(cfg, cfg.supervisor.stop_timeout + 30, lambda s: s if _handled(s, request_id) else None,
+                         clock, sleep)
+    label = project.get("label") or project.get("name")
+    if handled is None:
+        raise CliError(f"cannot close a chat of {label}: the supervisor is still at it")
+    reason = _rejection(handled, request_id)
+    if reason is not None:
+        raise CliError(f"{label}: {reason}")
 
 
 class LocalTools:
@@ -275,12 +302,15 @@ class LocalTools:
         opened = open_project(cfg, arguments["project"], hub.START_WAIT, cwd=cfg.paths.home,
                               settings_fix="stop it with force, then start it again", clock=self.clock,
                               sleep=self.sleep, wall=self.wall, mode=arguments.get("permission_mode"), tool=True,
-                              keep=arguments.get("keep_open"))
+                              keep=arguments.get("keep_open"), new_chat=arguments.get("new_chat", False),
+                              chat_name=arguments.get("chat_name"))
         if opened.project is None:
             project = next((p for p in state_projects(read_state(cfg)) if p["path"] == opened.path), {})
             return hub.still_starting(opened.label, project.get("environment"))
         return hub.started(opened.label, opened.project.get("environment"), opened.already,
-                           state_mode(opened.project), opened.project.get("keep_open") is True)
+                           state_mode(opened.project), opened.project.get("keep_open") is True,
+                           chat_names(opened.project),
+                           "chat_name" in arguments or (arguments.get("new_chat", False) and opened.already))
 
     def sessions(self, cfg: Config, arguments: dict[str, Any]) -> dict:
         return sessions_listing(read_state(cfg), self.wall())
@@ -291,6 +321,9 @@ class LocalTools:
         project = state_project(cfg, state, name, cfg.paths.home, listed_by="list_sessions")
         if project.get("hub"):
             raise CliError(f"{name}: the hub is never closed")
+        if "chat" in arguments:
+            close_chat(cfg, state, project, arguments["chat"], arguments.get("force", False), self.clock, self.sleep)
+            return hub.chat_stopping(name, arguments["chat"])
         if not close_project(cfg, state, project, arguments.get("force", False), self.clock, self.sleep):
             raise CliError(f"{name} is still stopping: check list_sessions in a moment")
         if project.get("status") == "served manually" and project.get("pid"):
@@ -363,10 +396,17 @@ class LocalTools:
         return hub.restarting(service)
 
 
+def chat_names(project: dict) -> list[str] | None:
+    """The names of a project's chats, from its state-file entry; None when it runs a server."""
+    found = project.get("chats")
+    return [str(c.get("name")) for c in found] if isinstance(found, list) else None
+
+
 def server_state(project: dict | None, asked: float, now: float,
-                 fix: str = "stop it with force, then start it again") -> str:
+                 fix: str = "stop it with force, then start it again", wanted: int = 1) -> str:
     """A server asked to start (or restart) at `asked`, as its state-file entry shows it: "running" once
-    up for READY_AFTER (or served by a Remote Control started by hand), "starting", or what went
+    up for READY_AFTER, or once at least `wanted` chats are connected (or served by a Remote Control
+    started by hand), "starting", or what went
     wrong since. `fix`: what to do about a server whose settings file changed."""
     if project is None:
         return "closed before it was up"
@@ -377,5 +417,7 @@ def server_state(project: dict | None, asked: float, now: float,
         return f"{SETTINGS_CHANGED}: {fix}"
     if (project.get("last_error_at") or 0) >= asked and status != "running":
         return str(project.get("last_error"))
+    if isinstance(project.get("chats"), list):
+        return "running" if chats.ready(project["chats"], wanted) else "starting"
     since = project.get("since")
     return "running" if status == "running" and since and now - since >= READY_AFTER else "starting"

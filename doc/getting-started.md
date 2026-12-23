@@ -57,10 +57,11 @@ rouseabout doctor        # claude, both logins, Remote Control, the service, the
 
 ## From the phone
 
-Open the Claude app (or Claude desktop, or claude.ai/code): the environment **hub** is there. Start a session in it and ask:
+Open the Claude app (or Claude desktop, or claude.ai/code): the chat **hub** is there. Open it and ask:
 
 - "what can I start?" (`list_projects`)
-- "start work/api" (`start_session`): a few seconds later it names the new environment; pick it and start a session there. More sessions in that project: start them there too, without asking the hub again ([Several sessions in one project](hub.md#several-sessions-in-one-project))
+- "start work/api" (`start_session`): a few seconds later its chat is in the app's session list; open it and write there
+- "one more chat in work/api, called login bug" (`start_session` with `chat_name`; without a name, `new_chat`) ([Several sessions in one project](hub.md#several-sessions-in-one-project))
 - "what is running?" (`list_sessions`)
 - "keep work/api open" (`start_session` with `keep_open`): it no longer closes by itself
 - "stop work/api" (`stop_session`)

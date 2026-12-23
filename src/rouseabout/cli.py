@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from rouseabout import __version__, client, completion, doctor, hub, locate, mcp, service
+from rouseabout import __version__, chats, client, completion, doctor, hub, locate, mcp, service
 from rouseabout.client import CliError, candidates_of, poke, read_state, state_project
 from rouseabout.config import (
     CONFIG_DIR_VAR,
@@ -34,7 +34,7 @@ from rouseabout.supervisor import (
     Supervisor,
     build_command,
     request,
-    settings_file,
+    server_command,
     supervisor_pid,
 )
 from rouseabout.units import format_duration
@@ -65,12 +65,13 @@ def find_claude(cfg: Config, env) -> str:
 def cmd_run(cfg: Config, args, env, out) -> int:
     if args.dry_run:
         claude = find_claude(cfg, env)
-        hub_cmd = build_command(claude, cfg.paths.hub_dir, cfg.hub_options())
+        hub_cmd = server_command(claude, cfg.paths.hub_dir, cfg.hub_options(), cfg.paths.state_file,
+                                 chats_at=cfg.paths.hub_chats)
         print(f"cd {shlex.quote(str(cfg.paths.hub_dir))} && CLAUDE_CONFIG_DIR="
               f"{shlex.quote(str(cfg.paths.hub_config_dir))} {shlex.join(hub_cmd)}", file=out)
         for c in candidates_of(cfg):
             if c.serve:
-                cmd = build_command(claude, c.path, c.options, settings_file(cfg.paths.state_file, c.path, c.options))
+                cmd = server_command(claude, c.path, c.options, cfg.paths.state_file)
                 print(f"cd {shlex.quote(str(c.path))} && {shlex.join(cmd)}", file=out)
         return 0
     try:
@@ -140,7 +141,8 @@ def cmd_list(cfg: Config, args, env, out) -> int:
 
 def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep, wall=time.time) -> int:
     opened = client.open_project(cfg, args.project, None if args.no_wait else args.timeout,
-                                 clock=clock, sleep=sleep, wall=wall, keep=args.keep_open)
+                                 clock=clock, sleep=sleep, wall=wall, keep=args.keep_open,
+                                 new_chat=args.new_chat, chat_name=args.chat)
     label, result = opened.label, opened.project
     if args.no_wait:
         print(f"open requested for {label}", file=out)
@@ -152,6 +154,10 @@ def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep
               "Claude app under the name it was started with", file=out)
         return 0
     name = result.get("environment") or label
+    if args.chat is not None or (args.new_chat and opened.already):
+        print(f"started chat \"{result['chats'][-1]['name']}\" in {label}: open it in the Claude app's session list",
+              file=out)
+        return 0
     print(f"{label} is already open as \"{name}\"" if opened.already else
           f"opened {label} as \"{name}\": pick it in the Claude app", file=out)
     if result.get("keep_open"):
@@ -165,6 +171,10 @@ def cmd_close(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.slee
     label = project.get("label") or project["name"]
     if project.get("hub"):
         raise CliError("the hub is never closed (use restart hub)")
+    if args.chat is not None:
+        client.close_chat(cfg, state, project, args.chat, args.force, clock, sleep)
+        print(f"closing chat \"{args.chat}\" of {label}", file=out)
+        return 0
     if not client.close_project(cfg, state, project, args.force, clock, sleep):
         raise CliError(f"{label} is still running: see `rouseabout service logs`")
     if project.get("status") == "served manually":
@@ -370,7 +380,7 @@ def _hub_remote(cfg: Config, claude: str, claude_env, out, enable, harden) -> No
         harden(paths, claude, hub_env)
     except (hub.HubError, OSError) as exc:
         raise CliError(f"cannot prepare the hub: {exc}") from None
-    command = build_command(claude, paths.hub_dir, cfg.hub_options())
+    command = build_command(claude, paths.hub_dir, cfg.hub_options("server"))
     if not enable(command, paths.hub_dir, hub_env, out, recorded=lambda: hub.remote_enabled(paths.hub_config_dir)):
         variables = " ".join(f"{k}={shlex.quote(v)}" for k, v in
                              {CONFIG_DIR_VAR: str(paths.hub_config_dir), **hub.FIXED_ENV}.items())
@@ -553,11 +563,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep-open", action=argparse.BooleanOptionalAction, default=None,
                    help="keep it open: never closed for being idle, nor to make room (--no-keep-open: "
                         "closes once idle again; default: as it is, a new one closes once idle)")
+    p.add_argument("--new-chat", action="store_true",
+                   help="start one more chat in a project that is open already (launch = \"chat\")")
+    p.add_argument("--chat", metavar="NAME",
+                   help="the name of the chat it starts (in a project that is open already, of one more)")
     p.add_argument("--no-wait", action="store_true", help="return once the request is sent")
     p.add_argument("--timeout", type=float, default=30.0, metavar="SECONDS",
                    help="how long to wait for the server (default: 30)")
     p = sub.add_parser("close", help="stop the server of a started project")
     p.add_argument("project", help="project name (api, work/api) or path")
+    p.add_argument("--chat", metavar="NAME", help="close only this chat of the project")
     p.add_argument("--force", action="store_true", help="also when its sessions are working")
     sub.add_parser("mcp", help="serve the hub's tools to an MCP client of this machine, over stdio")
     p = sub.add_parser("trust", help="run claude in a folder so that you can accept its trust prompt")
@@ -610,6 +625,9 @@ def _config_after_commands(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None, out=None) -> int:
     env = without_bootloader(os.environ if env is None else env)  # what it runs gets it
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [chats.COMMAND]:  # started by the supervisor, with all it needs
+        return chats.main(argv[1:], env)
     out = sys.stdout if out is None else out
     args = build_parser().parse_args(argv)
     args.config_explicit = args.config is not None

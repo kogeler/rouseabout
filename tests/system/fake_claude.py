@@ -7,6 +7,7 @@ and ~/.claude/). `auth login` and the Remote Control question need a terminal an
 the real ones do: the scenario types them."""
 
 import http.client
+import itertools
 import json
 import os
 import signal
@@ -69,6 +70,17 @@ elif args[:1] == ["-p"]:  # the hub's tool probe: it reads the init event, then 
     tools = [t for t in ["Read", "EndConversation", "Bash", "WebFetch", *mcp_tools()] if t not in deny]
     print(json.dumps({"type": "system", "subtype": "init", "cwd": os.getcwd(), "tools": tools}), flush=True)
     time.sleep(300)
+elif args and args[0].startswith("--remote-control="):  # a chat: it asks in its terminal, where nobody answers
+    if not (credentials.exists() and recorded().get("remoteDialogSeen") and recorded().get("hasCompletedOnboarding")):
+        print("Choose the text style that looks best with your terminal", flush=True)
+        time.sleep(3600)
+    session = next(after for flag, after in itertools.pairwise(args) if flag in ("--session-id", "--resume"))
+    sessions = credentials.parent / "sessions"
+    sessions.mkdir(exist_ok=True)
+    (sessions / f"{os.getpid()}.json").write_text(json.dumps(
+        {"sessionId": session, "cwd": os.getcwd(), "bridgeSessionId": "fake"}))
+    while True:
+        time.sleep(60)
 elif args[:1] == ["remote-control"]:
     if not credentials.exists():
         print("Error: You must be logged in to use Remote Control.", flush=True)
