@@ -409,7 +409,8 @@ def test_open_add_restart_and_close(sup, fake_claude, projects):
     tools = hub.HubTools(s)
     file = sv.chats_file(s.cfg.paths.state_file, app)
     opened = s.tool_open("app")
-    assert opened["chats"] == 1 and not opened["added"] and s.tool_chats(app) is None and s.tool_ready(app, opened["asked"]) == "starting"
+    assert opened["chats"] == 1 and not opened["added"] and s.tool_chats(app) is None
+    assert s.tool_ready(app, opened["asked"]) == "starting"
     s.launch_due()
     child = s.children[app]
     assert wait_for(lambda: s.tool_ready(app, 0) == "ready")
