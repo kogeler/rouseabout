@@ -45,6 +45,23 @@ LOG={log}
 case "$1" in
     --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
     remote-control) ;;
+    --remote-control=*)  # a chat: it records that it is connected, as Claude Code does
+        name="$(printf '%s' "${{1#--remote-control=}}" | tr ' ' '_')"; id=""; flag=""
+        conf="${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}"; own=ROUSEABOUT_MCP
+        [ "$name" = hub ] && own=NOTHING
+        for arg in "$@"; do
+            case "$flag" in --session-id|--resume) id="$arg" ;; esac
+            flag="$arg"
+        done
+        transcripts="$conf/projects/$(printf '%s' "$PWD" | tr -c 'A-Za-z0-9' '-')"
+        mkdir -p "$transcripts" "$conf/sessions"
+        : >> "$transcripts/$id.jsonl"
+        printf 'CHAT %s %s %s %s [%s]\\n' "$$" "$name" "$2" "$id" \
+            "$(env | grep -e '^_PYI_' -e '^_MEIPASS2=' -e '^LD_LIBRARY_PATH=' -e "^$own" \
+                | tr '\\n' ' ')" >> "$LOG"
+        printf '{{"sessionId": "%s", "cwd": "%s", "bridgeSessionId": "s"}}' "$id" "$PWD" \
+            > "$conf/sessions/$$.json"
+        exec sleep 300 ;;
     -p) printf '%s' '{{"type": "system", "subtype": "init", "tools": ["Read", "EndConversation", '
         printf '%s' '"mcp__rouseabout__list_projects", "mcp__rouseabout__start_session", '
         printf '%s' '"mcp__rouseabout__list_sessions", "mcp__rouseabout__stop_session", '
@@ -106,7 +123,7 @@ def run(cmd: list, **kwargs) -> subprocess.CompletedProcess:
 class Sandbox:
     """A home folder with a trusted project under the root, a fake claude and a configuration."""
 
-    def __init__(self, root: Path, home: Path | None = None):
+    def __init__(self, root: Path, home: Path | None = None, launch: str = 'launch = "server"'):
         self.root = root
         self.home = home or root / "home"
         self.home.mkdir(parents=True, exist_ok=True)
@@ -117,8 +134,7 @@ class Sandbox:
         self.claude.chmod(0o755)
         self.projects = root / "projects"
         self.config = root / "config.toml"
-        self.config.write_text(f'[discovery]\nroots = ["{self.projects}"]\ndepth = 1\n\n'
-                               f'[supervisor]\nclaude_bin = "{self.claude}"\nstop_timeout = "5s"\n')
+        self.configure(launch)
         self.runtime = root / "run"
         self.runtime.mkdir(mode=0o700)
         # What `rouseabout login` leaves: Remote Control's question answered in both configurations.
@@ -127,6 +143,10 @@ class Sandbox:
         hub_config.parent.chmod(0o700)
         (hub_config / ".claude.json").write_text('{"remoteDialogSeen": true}')
         self.add_project("smoke-app")
+
+    def configure(self, launch: str) -> None:
+        self.config.write_text(f'[discovery]\nroots = ["{self.projects}"]\ndepth = 1\n\n[defaults]\n{launch}\n\n'
+                               f'[supervisor]\nclaude_bin = "{self.claude}"\nstop_timeout = "5s"\n')
 
     def add_project(self, name: str, parent: Path | None = None) -> Path:
         """A trusted project folder (what `rouseabout trust` leads to)."""
@@ -295,6 +315,86 @@ def foreground(exe: Path, root: Path) -> None:
         stop(supervisor)
     wait_for("the hub and what it started to stop", lambda: gone(box, hub_pid), timeout=10)
     print("ok foreground run: the hub, open, close, and SIGTERM stopped everything")
+
+
+def project_chats(exe: Path, root: Path) -> None:
+    """The default: the hub is a chat and a project runs chats. One more on request, all of them back
+    after a restart (the same conversations), none left after `close`. The service started again
+    after `launch` changed runs everything the other way, whether it was stopped or killed."""
+    box = Sandbox(root, launch="")
+    env = box.env()
+
+    def seen(name: str) -> list[tuple[int, str, str]]:
+        """pid, how it was started, session id, of every chat of `name` so far, in the order of their names."""
+        found = [line.split(" ", 5)[1:] for line in box.log.read_text().splitlines() if line.startswith("CHAT ")]
+        if any(leaked != "[]" for *_, leaked in found):
+            fail(f"a chat got what is not for it in its environment: {found}")
+        return [(int(pid), flag, session) for pid, whose, flag, session, _ in found if whose == name]
+
+    def projects() -> dict[str, dict]:
+        status = subprocess.run([exe, "--config", box.config, "status", "--json"], env=env, capture_output=True,
+                                text=True)
+        return {p["name"]: p for p in json.loads(status.stdout)["projects"]} if status.returncode == 0 else {}
+
+    def connected(name: str, count: int) -> bool:
+        chats = projects().get(name, {}).get("chats") or []
+        return len(chats) == count and all(c["connected"] for c in chats)
+
+    names = ("hub", "smoke-app", "login_bug")
+
+    def back(times: int, what: str) -> None:
+        wait_for(what, lambda: connected("hub", 1) and connected("smoke-app", 2))
+        for name in names:
+            first, last = seen(name)[0], seen(name)[-1]
+            if len(seen(name)) != times or last[1:] != ("--resume", first[2]):
+                fail(f"{name}: the same chat was expected back: {seen(name)}")
+            if any(alive(pid) for pid, *_ in seen(name)[:-1]):
+                fail(f"{name}: a chat from before still runs: {seen(name)}")
+
+    supervisor = start_supervisor(exe, box, env)
+    try:
+        wait_for("the hub's chat", lambda: connected("hub", 1))
+        print(box.cli(exe, env, "open", "smoke-app"))
+        print(box.cli(exe, env, "open", "smoke-app", "--chat", "login bug"))
+        if [seen(name)[0][1] for name in names] != ["--session-id"] * 3:
+            fail(f"three new chats were expected: {[seen(name) for name in names]}")
+        box.cli(exe, env, "restart", "--all")
+        wait_for("every chat to start again", lambda: all(len(seen(name)) == 2 for name in names))
+        back(2, "every chat to come back")
+        print("ok chats: the hub's and two in one project, the same ones back after a restart")
+
+        stop(supervisor)
+        box.configure('launch = "server"')
+        supervisor = start_supervisor(exe, box, env)
+        servers = [box.served_pid(exe, env, name) for name in ("hub", "smoke-app")]
+        if any(p["chats"] is not None for p in projects().values()) or any(len(seen(name)) != 2 for name in names):
+            fail(f"servers were expected after launch changed: {projects()}")
+        if any(alive(pid) for name in names for pid, *_ in seen(name)):
+            fail("chats still run next to the servers")
+        print("ok launch changed to server: the hub and the project run as servers, no chat is left")
+
+        # Back, after a supervisor killed outright: what it left is the other kind
+        state = json.loads((box.runtime / "rouseabout" / "state.json").read_text())
+        os.kill(state["pid"], signal.SIGKILL)
+        supervisor.communicate(timeout=30)
+        box.configure('launch = "chat"')
+        supervisor = start_supervisor(exe, box, env)
+        wait_for("the servers left behind to stop", lambda: all(gone(box, pid) for pid in servers))
+        wait_for("every chat to start again", lambda: all(len(seen(name)) == 3 for name in names))
+        back(3, "every chat to come back")
+        print("ok launch changed back to chat after a kill: the servers are gone, the same chats are back")
+
+        print(box.cli(exe, env, "close", "smoke-app", "--chat", "login bug", "--force"))
+        wait_for("one chat to close", lambda: connected("smoke-app", 1) and not alive(seen("login_bug")[-1][0]))
+        if not alive(seen("smoke-app")[-1][0]):
+            fail("closing one chat stopped the other")
+        print(box.cli(exe, env, "close", "smoke-app", "--force"))
+        if any(alive(pid) for name in names[1:] for pid, *_ in seen(name)):
+            fail("a closed project left chats")
+    finally:
+        stop(supervisor)
+    wait_for("the hub's chat to stop", lambda: not alive(seen("hub")[-1][0]), timeout=10)
+    print("ok chats: none left after close and stop")
 
 
 def mcp_call(url: str, token: str, method: str, params: dict) -> dict:
@@ -531,6 +631,7 @@ def main() -> int:
         root = Path(tmp)
         for name, step, wanted in [("basics", lambda r: basics(exe, args.version, r), True),
                                    ("foreground", lambda r: foreground(exe, r), True),
+                                   ("chats", lambda r: project_chats(exe, r), True),
                                    ("on-demand", lambda r: on_demand(exe, r), True),
                                    ("systemd", lambda r: systemd(exe, r), args.systemd),
                                    ("service", lambda r: service(exe, r), args.service)]:

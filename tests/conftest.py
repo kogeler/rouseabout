@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from rouseabout.config import load_config
+from rouseabout.config import ServerOptions, load_config
 from rouseabout.discovery import encode_project_path
 
 # A Claude session of the fake server. FAKE_SESSION=stubborn ignores SIGTERM. FAKE_SESSION=command
@@ -56,6 +56,49 @@ if sys.argv[1:2] == ["-p"]:  # the hub's tool probe: tools, less the ones its se
     print(json.dumps({{"type": "system", "subtype": "init", "cwd": os.getcwd(),
                       "tools": [t for t in tools if t not in deny or t in keep]}}), flush=True)
     time.sleep(60)
+if sys.argv[1:] and sys.argv[1].startswith("--remote-control="):  # one chat (launch = "chat")
+    from pathlib import Path
+    from rouseabout.discovery import encode_project_path
+    how = os.environ.get("FAKE_CHAT", "")
+    with open(os.environ["FAKE_LOG"], "a") as f:
+        f.write(json.dumps({{"chat": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(), "sid": os.getsid(0),
+                             "tty": os.isatty(0) and os.isatty(1), "term": os.environ.get("TERM"),
+                             "mcp_url": os.environ.get("ROUSEABOUT_MCP_URL"),
+                             "shell": os.environ.get("CLAUDE_CODE_SHELL_PREFIX")}}) + "\\n")
+    if how == "fail":
+        print("\\x1b[1mWorkspace\\x1b[0m not trusted\\n\\n", flush=True)
+        sys.exit(1)
+    if how == "ask":
+        print("Yes, I accept?", flush=True)
+    else:
+        print("x" * 200000, flush=True)  # more than a terminal holds: someone must read it
+        flag = "--resume" if "--resume" in sys.argv else "--session-id"
+        session = sys.argv[sys.argv.index(flag) + 1]
+        config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path(os.environ["HOME"]) / ".claude")
+        transcript = config / "projects" / encode_project_path(os.getcwd()) / (session + ".jsonl")
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.touch()
+        if how == "screen":  # a version that records nothing
+            print("\\x1b[1m/remote-control\\x1b[3Cis active", flush=True)
+        else:
+            born = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
+            (config / "sessions").mkdir(exist_ok=True)
+            record = config / "sessions" / (str(os.getpid()) + ".json")
+            record.with_suffix(".tmp").write_text(json.dumps({{"sessionId": session, "cwd": os.getcwd(),
+                "procStart": born, "bridgeSessionId": "session_x",
+                "status": os.environ.get("FAKE_STATUS", "idle")}}))
+            record.with_suffix(".tmp").replace(record)
+    signal.signal(signal.SIGUSR2, lambda *_: sys.exit(0))  # /exit
+    if how == "command":  # it leaves two commands behind, one of them deaf to SIGTERM
+        import subprocess
+        for script in ("sleep 60", "trap '' TERM; while :; do sleep 1; done"):
+            left = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+            with open(os.environ["FAKE_LOG"], "a") as f:
+                f.write(json.dumps({{"left": left.pid}}) + "\\n")
+    if how == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    while True:
+        time.sleep(60)
 mode = os.environ.get("FAKE_MODE", "sleep")
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(),
@@ -187,6 +230,14 @@ def fake_claude(tmp_path, monkeypatch):
     log = tmp_path / "fake.log"
     monkeypatch.setenv("FAKE_LOG", str(log))
     return script, log
+
+
+@pytest.fixture
+def server_launch(monkeypatch):
+    """`launch = "server"` unless the configuration says otherwise: `claude remote-control` servers,
+    which the tests written before chats were the default are about."""
+    init = ServerOptions.__init__
+    monkeypatch.setattr(init, "__defaults__", ("server", *init.__defaults__[1:]))
 
 
 def calls(log):

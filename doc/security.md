@@ -1,11 +1,12 @@
 # Security
 
-rouseabout starts the official `claude remote-control` for your own user, on your own machine. It never reads, stores or forwards Claude credentials or session tokens: `rouseabout login` runs `claude auth login`, which stores the hub's login in the hub's own configuration folder. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+rouseabout starts the official Claude Code (`claude --remote-control`, `claude remote-control`) for your own user, on your own machine. It never reads, stores or forwards Claude credentials or session tokens: `rouseabout login` runs `claude auth login`, which stores the hub's login in the hub's own configuration folder. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 
 ## What can be reached
 
 - Sessions run on this machine with your user's rights. Anyone who can use your Claude account can use them.
 - Projects get a server only on request, through the hub (or `rouseabout open`). The hub is the gate: whoever controls the account can start any project it lists. Narrow `roots`, `project_marker`, `allow` and `deny` to what may be started.
+- A project's chats (`launch = "chat"`) run as Claude Code does in your terminal: they use your own `gh`, tokens and network. With full access (`bypassPermissions`, the default for projects started from the hub), rouseabout answers Claude Code's one-time confirmation of that mode for them, through its `skipDangerousModePermissionPrompt` setting, in a settings file of theirs alone. `[hub].permission_mode` sets another mode.
 - The supervisor checks every request against discovery itself: the hub cannot name a folder that is not listed.
 - The hub cannot stop itself or rouseabout. `restart_hub` restarts its own server, or with `service` the whole service, which systemd starts again. That one is refused when rouseabout does not run as that service, when what systemd would start fails `config check`, and while a project's sessions work unless `force`, as `stop_session` is.
 
@@ -16,6 +17,7 @@ Restricted with Claude Code's own options, not with systemd, which would also re
 - It runs in `~/.local/state/rouseabout/hub`, owned by rouseabout, read-only, rewritten at every start.
 - It has its own Claude configuration (`CLAUDE_CONFIG_DIR`, mode 0700): its own login, and none of your settings, allow rules, hooks, plugins, skills or MCP servers. rouseabout writes the trust of the hub folder there, never in your `~/.claude.json`.
 - Its sessions run with `--permission-mode dontAsk` and deny rules for every tool Claude Code reports but `Read`, `EndConversation` and its MCP tools, checked before each start (and again if Claude Code changed on disk meanwhile); hooks and bypass mode are disabled, claude.ai connectors are off. The check is a print-mode session killed as soon as it lists its tools (in about 0.2 s): it has no time to work.
+- What you type yourself is not held back by its rules in one case: Claude Code attaches a file you name as `@/path` to your message, also outside the hub's folder, whichever way the hub runs. Commands typed after `!` do not run (`CLAUDE_CODE_SHELL_PREFIX`).
 - Its folder, configuration and settings have one writer at a time (a lock): the supervisor while it prepares or runs the hub, `login` while it sets it up. A Remote Control started by hand in its folder is never taken for the hub.
 - The MCP server listens on `127.0.0.1` only and needs a token generated at every start, kept in memory and given to the hub's server and its tool checks alone; other servers never get it, nor the hub's configuration folder or systemd's notification socket, and `[defaults].env` cannot set them. Foreign `Host` and `Origin` headers are refused (DNS rebinding), and a refused request closes its connection, so that nothing after it is read as a request. Any local user can connect to the port: a connection silent for 30 s is closed, and at most 64 are open at once. Processes of your own user can read the token from `/proc`, like everything else of yours; sessions of other projects already have your rights.
 

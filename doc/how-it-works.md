@@ -6,7 +6,7 @@ One process, `rouseabout run`, started by the systemd user unit:
 
 - **the supervisor loop**: discovery, starting and restarting servers, idle and update checks, process tracking, the state file; it wakes every second, or at once on a request;
 - **the MCP server**: a thread serving the hub's tools on `127.0.0.1`; every call runs in the loop;
-- **the servers**: one `claude remote-control` per started project, plus the hub's, each a child process leading its own process session.
+- **the servers**: one per started project (a host of its chats, or a `claude remote-control`), plus the hub's, each a child process leading its own process session.
 
 The CLI talks to it through the runtime folder (`$XDG_RUNTIME_DIR/rouseabout`): it reads `state.json`, drops requests into `requests/` and wakes the loop with `SIGUSR1`. `SIGHUP` reloads the configuration. Before it signals anything, the CLI checks that the pid in `state.json` holds the folder's lock: a state file left by a supervisor that died may name a pid reused since.
 
@@ -20,9 +20,32 @@ A project is a folder that Claude Code trusts, listed in `~/.claude.json` below 
 
 A folder reached through a symbolic link must pass the rules as the folder it leads to as well (the home folder, rouseabout's own folders, `deny`, `allow`): the server runs there. A name (`api`, `work/api`) means the same from any folder; only a path (`./api`, `~/…`, `/…`) is read from the current one.
 
+## Chats or a server
+
+`[defaults] launch` says how the hub and every project run.
+
+| | `"chat"` (default) | `"server"` |
+| --- | --- | --- |
+| Command | `claude --remote-control=<name>`, one per chat | `claude remote-control`, one per project |
+| In the app | Each chat is in the session list, as `<name>`, `<name> 2`…, or the name you gave it | One environment, in which you start sessions |
+| One more session | Ask the hub (`new_chat`, or `chat_name` for a name of your choice), or `rouseabout open --new-chat` (`--chat NAME`) | Start it in the app |
+| After a restart | The same chats come back (`--resume`) | Sessions reattach |
+| GitHub | What your own `gh` and tokens reach | Claude Code tells its sessions that they run in a cloud environment and, in a folder with a GitHub remote, to read and write no other repository, not even a public one (seen with 2.1.355): they refuse to look at an upstream project |
+
+With `"chat"`, the supervisor starts one host per project, and one for the hub (`rouseabout _chats`), which stands where the `claude remote-control` server stands otherwise.
+
+- Each chat runs in a pseudo-terminal of 50 × 160 characters that nobody types in. What it draws is read and dropped; only when a chat could not connect do its last lines go to the journal.
+- A chat is up when Claude Code records its connection (`sessions/<pid>.json` in its configuration folder), or, failing that, when its screen says so. One that is not connected after 60 s is stopped: it probably asks something. What it is known to ask is dealt with before it starts: the login and Remote Control are checked, and with `permission_mode = "bypassPermissions"` its settings file holds Claude Code's own `skipDangerousModePermissionPrompt`, as you asked for full access in the configuration or from the hub.
+- The chats are recorded in `~/.local/state/rouseabout/chats/`, each with its own session: a restart, an update, a crash, a reboot, or opening a project again after it closed for being idle brings the same conversations back. A chat ends only on request: `stop_session` or `close` with its name, `/exit` in it, or stopping its project, which ends all of them; the next start then begins a new one. Its transcript stays where Claude Code keeps it (`claude --resume` in the folder lists it). A lowered `capacity` ends none: it only stops new ones. Leaving the last chat with `/exit` closes the project (the hub begins a new chat). A list that cannot be read is set aside (`.broken`), never written over, and the logs say so; so do they when a chat's folder (a removed worktree) is gone, and the chat begins a new conversation in the project's folder.
+- Each chat starts, fails and is retried by itself: a project is ready once one of its chats is connected, and a chat just asked for once that one is.
+- The hub is one chat, recorded in `~/.local/state/rouseabout/hub-chats.json`: it is the same one after a reboot too.
+- **Changing it.** After a restart of the service, or `reload --apply`, the hub and the started projects run the new way, and nothing of the old one is left, also when the supervisor was killed: what a server or a host started carries the same marks ([Nothing escapes it](#nothing-escapes-it)). A plain `reload` changes a project at its next start, and `status` says that its options changed. Conversations stay where they are: the sessions of a server do not become chats, nor chats sessions. Going back brings the same chats back.
+- The supervisor asks a host for one more chat, or to close one, with a file next to the chats' (`chats/*.asks/`) and `SIGUSR1`. What a chat runs carries a third mark, `ROUSEABOUT_CHAT`: when the chat is over, the host stops what it left (SIGTERM, then SIGKILL after 10 s).
+- A chat that fails while others run is started again by the host, with the same delays as a server; when none runs, the host exits and the supervisor starts it again.
+
 ## A server's life
 
-- **Command.** `claude remote-control --spawn <mode> --capacity <n> --name <name> [...]`, in the project folder, with the service's environment and `[defaults]`. The service's own `CLAUDE_CONFIG_DIR`, if any, is not passed on: projects use the Claude configuration that discovery reads (`~/.claude.json`, or `[defaults].env`'s `CLAUDE_CONFIG_DIR`). Nor are the variables that the standalone executable's bootloader (PyInstaller) sets for its own process (`_PYI_*`): with them, `rouseabout` run in a session would run the service's unpacked copy, the version before an update, instead of the file on disk. Its output goes to the journal, each line once (Claude Code redraws its screen in place).
+- **Command.** With `launch = "server"`: `claude remote-control --spawn <mode> --capacity <n> --name <name> [...]`, in the project folder, with the service's environment and `[defaults]`. The service's own `CLAUDE_CONFIG_DIR`, if any, is not passed on: projects use the Claude configuration that discovery reads (`~/.claude.json`, or `[defaults].env`'s `CLAUDE_CONFIG_DIR`). Nor are the variables that the standalone executable's bootloader (PyInstaller) sets for its own process (`_PYI_*`): with them, `rouseabout` run in a session would run the service's unpacked copy, the version before an update, instead of the file on disk. Its output goes to the journal, each line once (Claude Code redraws its screen in place).
 - **Restarts.** A server that exits is started again after 5 s, then 10 s, 20 s… up to 5 minutes; the delay resets after 10 minutes of healthy run. After `on_failure_after` failures in a row, `on_failure` runs once.
 - **Needs you.** A missing or expired login, Remote Control not enabled (Claude Code asks, or its configuration has no answer recorded), or no usable `claude`: the server waits at the longest delay, `status` and `doctor` say what to do, and `on_failure` runs at once with `{reason}` set to `login`, `remote` or `claude`.
 - **Started by hand.** If you run `claude rc` yourself in a project folder rouseabout would start, it is left alone: `status` says `served manually`, `open` reports it, `close` forgets the project but leaves that server running, `restart` refuses it. rouseabout takes over when it exits. The hub's folder is the exception: a server started there by hand is never taken for the hub (`doctor` warns about it).
@@ -50,7 +73,7 @@ A server is idle when nothing its sessions started still runs, and nothing chang
 - A marked process whose server does not run any more is stopped (SIGTERM, then SIGKILL after `stop_timeout` if it still carries the same server's mark: its pid may have been reused): when a server dies alone, when one is stopped or closed, every `interval`, at shutdown, and at startup, for what a supervisor killed outright left behind. That includes a program a session detached on purpose (a `tmux` server, say): it lives as long as its project's server. Up to three passes take what the stopped processes start meanwhile; anything after that, the next cleanup.
 - Signals go to two kinds of processes only: a server's own process group (only its descendants can be in it), and processes that carry this state folder's mark.
 - The marks are environment variables, so the tracking has limits: a program that clears its environment (`env -i`), or one whose environment cannot be read (a setuid program such as `sudo`), is not seen once it leaves its server's process group. Memory counts the server's process tree and every process with its mark.
-- One supervisor per state folder: a lock there, and a second `run` exits with code 75. One supervisor per hub too: a second supervisor with another runtime folder (another `XDG_RUNTIME_DIR`) does not start the hub (see [The hub](hub.md#its-lifecycle)).
+- One supervisor per state folder: a lock there, and a second `run` exits with code 75. One per user too: `~/.local/state/rouseabout`, which holds the hub, the started projects and their chats, has a lock of its own, so that a second supervisor with another runtime folder (another `XDG_RUNTIME_DIR`) exits the same way.
 
 ## The service
 
@@ -58,19 +81,22 @@ A server is idle when nothing its sessions started still runs, and nothing chang
 - The loop sleeps on a pipe: an MCP call writes to it, and so do signals (Python's `signal.set_wakeup_fd`), whose handlers only set flags.
 - Stopping it stops every server and what they started. An invalid configuration at startup exits with code 78, and systemd does not restart it in a loop.
 - The unit restarts it whenever it exits otherwise, also with code 0: `restart_hub` with `service` stops every server and exits, and systemd starts it again 15 s later (`RestartSec`). Before it agrees, it runs `config check` with the command and configuration file systemd would start.
-- Started projects are restored after a restart of the service; after a reboot only the hub starts.
+- Started projects are restored after a restart of the service and after a reboot. One whose folder is not there yet at that time (a disk mounted later) is no longer started; its chats come back when it is opened.
 
 ## State
 
 | File | What |
 | --- | --- |
 | `$XDG_RUNTIME_DIR/rouseabout/state.json` | What `status` and `rouseabout mcp` show (each server's idle time as read every 30 seconds); written every second, removed at a clean stop |
-| `$XDG_RUNTIME_DIR/rouseabout/open.json` | The started projects: when each was last asked for, the permission mode it was given (if any), whether it is kept open |
 | `$XDG_RUNTIME_DIR/rouseabout/hub-settings.json` | The hub's settings (its tools), written before each start of the hub |
-| `$XDG_RUNTIME_DIR/rouseabout/settings/` | With `memory_dir`: each project's server's settings file, written before each of its starts |
+| `$XDG_RUNTIME_DIR/rouseabout/settings/` | With `memory_dir`, or chats with full access: each project's server's settings file, written before each of its starts |
 | `$XDG_RUNTIME_DIR/rouseabout/requests/` | Requests from the CLI and `rouseabout mcp` |
 | `$XDG_RUNTIME_DIR/rouseabout/supervisor.lock` | One supervisor at a time; the CLI checks who holds it |
 | `~/.local/state/rouseabout/` | The hub's folder, its Claude configuration and login, the setup folder |
+| `~/.local/state/rouseabout/open.json` | The started projects: when each was last asked for, the permission mode it was given (if any), whether it is kept open |
+| `~/.local/state/rouseabout/chats/` | With `launch = "chat"`: each project's chats (name, session id, folder, whether connected), written by their host |
+| `~/.local/state/rouseabout/supervisor.lock` | One supervisor per user |
+| `~/.local/state/rouseabout/hub-chats.json` | With `launch = "chat"`: the hub's chat |
 | `~/.local/state/rouseabout/hub.lock` | Who may write the hub's files now: the supervisor while it prepares or runs the hub, `login` while it sets it up |
 
 Without `XDG_RUNTIME_DIR` (an MCP client may start `rouseabout mcp` without it), the runtime folder is looked for in systemd's folder of your user, `/run/user/<uid>`, where the service keeps it; without that one either, it is `/tmp/rouseabout-<uid>`. It must be a folder owned by you; rouseabout closes it to other users.

@@ -349,8 +349,8 @@ env = {{ TOKEN = "s3cret", PATH = "/usr/bin:{shared}" }}
 claude_bin = "/opt/claude"
 on_failure = "notify {{name}}"
 """)
-    from rouseabout.activation import open_file, save_open
-    save_open(open_file(cfg.paths.state_file), {app: 1.0})
+    from rouseabout.activation import save_open
+    save_open(cfg.paths.open_file, {app: 1.0})
 
     def run(argv, **kwargs):  # the user is logged in, the hub is not
         if argv[1:] == ["auth", "status"]:
@@ -424,13 +424,14 @@ def test_doctor_no_project_and_command_errors(env, projects, tmp_path):
 
 
 def test_doctor_ignores_servers_of_the_supervisor(load, env, projects, tmp_path):
-    from rouseabout.activation import open_file, save_open
+    from rouseabout.activation import save_open
     app = projects.add("app")
     cfg = load("")
-    save_open(open_file(cfg.paths.state_file), {app: 1.0})
+    save_open(cfg.paths.open_file, {app: 1.0})
     proc = tmp_path / "proc"
     fake_proc(proc, 500, ["python", "-m", "rouseabout", "run"], "/", 1)
     fake_proc(proc, 501, ["claude", "remote-control"], str(app), 500)
+    cfg.paths.state_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.paths.state_file.write_text('{"pid": 500}')
     (cfg.paths.state_file.parent / "supervisor.lock").write_text("500\n")
     fake_lock(proc, cfg.paths.state_file.parent / "supervisor.lock", 500)

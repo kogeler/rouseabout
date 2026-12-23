@@ -42,14 +42,26 @@ max_servers = 0
 
 [defaults]
 # Options of every project's server (not of the hub, whose options are fixed
-# but for capacity and create_session).
+# but for launch, capacity and create_session).
+# How the hub and every project run in the Claude app:
+# "chat": as chats of an interactive Claude Code (`claude --remote-control`),
+#   each in the app's session list. It starts with one; ask the hub for one
+#   more (or `rouseabout open --new-chat`). After a restart the same chats
+#   come back. The hub is one chat.
+# "server": as one `claude remote-control` server, an environment in which
+#   you start sessions from the app yourself. Its sessions get Claude Code's
+#   instructions for cloud sessions: in a folder with a GitHub remote, not to
+#   read any other GitHub repository, not even a public one.
+# After a change, restart the service (or `rouseabout reload --apply`): the
+# hub and the started projects then run the new way.
+launch = "chat"
 # "" keeps this machine's Claude Code settings. Otherwise one of: default,
 # acceptEdits, auto, dontAsk, plan, bypassPermissions (the last one also
 # needs allow_bypass = true). Projects started from the hub (or through
 # `rouseabout mcp`) use [hub].permission_mode instead.
 permission_mode = ""
 # "same-dir": new sessions share the project folder.
-# "worktree": each new session gets its own git worktree.
+# "worktree": each new session gets its own git worktree (but the first one).
 spawn = "same-dir"
 # Maximum concurrent sessions per project.
 capacity = 32
@@ -71,9 +83,10 @@ chrome = ""
 name_template = "{name}"
 # Keep one session open in the project folder (true) or let the app start
 # sessions itself (false passes --no-create-session-in-dir): an idle server
-# without a session uses less memory.
+# without a session uses less memory. With launch = "server" only.
 create_session = true
-# Extra arguments appended to `claude remote-control`, as they are. Without
+# Extra arguments appended to the claude command, as they are (launch = "chat"
+# leaves out -v and --[no-]create-session-in-dir). Without
 # allow_bypass = true, only these flags are accepted: -v/--verbose,
 # -d/--debug[=filter], --debug-file, --remote-control-session-name-prefix,
 # --[no-]create-session-in-dir. Use the keys above for the rest.

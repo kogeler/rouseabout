@@ -58,10 +58,16 @@ DENIED_TOOLS = ("Bash", "PowerShell", "Edit", "Write", "NotebookEdit", "Glob", "
 KEPT_TOOLS = ("Read", "EndConversation")
 # Environment of the hub server, besides CLAUDE_CONFIG_DIR and the MCP variables: no claude.ai
 # connectors, and MCP tools loaded up front (no ToolSearch, which would load them on demand).
-FIXED_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "ENABLE_TOOL_SEARCH": "false"}
+# No shell either for what the person types after "!" in a chat, which no deny rule stops: Claude Code
+# puts this command before every one it runs.
+FIXED_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "ENABLE_TOOL_SEARCH": "false",
+             "CLAUDE_CODE_SHELL_PREFIX": "/bin/false"}
 # What start_session tells the hub to say: more sessions need no other call.
 STARTED_NEXT = ("pick this environment in the Claude app and start a session there; more sessions in this project "
                 "are started there too, in the same environment, and run side by side (no need to ask again)")
+CHAT_NEXT = ("the chats named here are in the session list of the Claude app: the user opens one and writes there; "
+             "for one more chat in this project, call start_session again with new_chat, or chat_name")
+ONBOARDED = "hasCompletedOnboarding"
 PROBE_TIMEOUT = 30.0
 READY_AFTER = 3.0  # seconds a started server must stay up before start_session reports it
 START_WAIT = 30.0
@@ -89,8 +95,10 @@ return.
 - `list_projects`: the projects that can be started (`available`), the ones already
   running (`open`), and the ones that are not trusted yet.
 - `start_session` with a project name from that list (`api`, or `work/api` when two
-  projects share a name): starts its server. Then tell the user to pick the returned
-  environment name in the Claude app and to start a session there. Leave out
+  projects share a name): starts its server. Then tell the user what `next` in the answer
+  says: to open the chat it names in the Claude app's session list, or, for a project
+  without `chats`, to pick the returned environment in the app and start a session there.
+  Leave out
   `permission_mode` unless the user asks for one (read-only, plan, ask before edits or
   commands...): the server then runs with the mode rouseabout is configured with, full
   access by default. Asking for another mode restarts the server of an idle project.
@@ -100,7 +108,8 @@ return.
 - `list_sessions`: the running servers, their memory, how long they have been idle,
   when a started one closes by itself, or that it is kept open.
 - `stop_session`: stops the server of one started project, when the user asks for it,
-  with every session in it. Ask before using `force`: it interrupts work in progress.
+  with every session in it; with `chat`, only that one of its chats. Ask before using
+  `force`: it interrupts work in progress.
 - `restart_session`: restarts the server of one started project, or of all of them without
   a project, when the user asks for it (after they changed rouseabout's configuration, for
   example: it is read again first). Their sessions reconnect by themselves. Ask before using
@@ -125,14 +134,22 @@ configuration (`roots`, `depth`) decides, not you.
 
 ## Several sessions in one project
 
-The server of a project is one environment in the Claude app, and it serves several
-sessions at once: the user opens each of them in the app, in that environment, and
-they work side by side in the project's folder (a session the user asks to work in a
-worktree gets a git worktree of its own). `start_session` is needed once per project,
-not once per session: for one more session in a started project, the user starts it in
-the app, in the same environment, without asking you. Your tools see servers only: you
-cannot open, list, name or reach a single session, and you do not know how many there
-are. A server's `idle_seconds`, `working` and memory cover all of its sessions, and
+A started project can hold several sessions at once, side by side in its folder (a
+session the user asks to work in a worktree gets a git worktree of its own). How the user
+gets one more depends on how rouseabout is configured to run projects:
+
+- the project has `chats` (the usual case): each chat is in the Claude app's session list,
+  under the name in `chats`. Only you can start one more: call `start_session` with
+  `new_chat: true`, when the user asks for another chat or session in that project. When
+  they say what it is for or give it a name, pass it as `chat_name` ("one more in api for
+  the login bug": `login bug`), so that they can tell their chats apart in the app; two
+  chats of a project never have the same name. `list_sessions` says which ones work, and
+  `stop_session` with `chat` ends one of them;
+- it has none: its server is one environment in the app, and the user starts more sessions
+  there, without asking you.
+
+You cannot read or write in a chat or session, nor rename one. A server's
+`idle_seconds`, `working` and memory cover all of its sessions, and
 stopping or restarting a server affects every one of them: with `force`, it interrupts
 whichever of them works.
 """
@@ -310,7 +327,8 @@ def folder_problems(folder: Path) -> list[str]:
 
 
 def trust_folder(config_dir: Path, folder: Path) -> None:
-    """Record the trust of the hub folder in the master's own .claude.json (never the user's).
+    """Record the trust of the hub folder in the master's own .claude.json (never the user's), and that
+    its first-run screens (the theme) are done: a chat would wait there for someone to answer.
 
     A file that cannot be read as a JSON object is left alone (HubError): rewriting it would
     lose what Claude Code keeps there, such as the answer to "Enable Remote Control?".
@@ -330,9 +348,9 @@ def trust_folder(config_dir: Path, folder: Path) -> None:
     entry = projects.get(str(folder))
     if not isinstance(entry, dict):
         entry = projects[str(folder)] = {}
-    if entry.get("hasTrustDialogAccepted") is True:
+    if entry.get("hasTrustDialogAccepted") is True and data.get(ONBOARDED) is True:
         return
-    entry["hasTrustDialogAccepted"] = True
+    entry["hasTrustDialogAccepted"] = data[ONBOARDED] = True
     write_private(target, json.dumps(data, indent=2))
 
 
@@ -504,20 +522,34 @@ def tools(list_projects: Run, start_session: Run, list_sessions: Run, stop_sessi
                        "stopped (it never closes for being idle, nor to make room for another project); false "
                        "lets it close once idle again. Without it, a started project keeps its setting, and a "
                        "new one closes once idle."}}
+    chat = {"new_chat": {
+        "type": "boolean",
+        "description": "only when the user asks for one more chat (session) in a project that is started already "
+                       "and runs chats (list_sessions shows them)"},
+        "chat_name": {
+            "type": "string",
+            "description": "only when the user gives a name for the chat (\"start api as login fix\"): how the "
+                           "Claude app shows it. In a started project it is one more chat; new_chat is not needed "
+                           "then. Without it, a chat is called like the project (api, api 2)"}}
     return [
         Tool("list_projects", "List the projects that can be started, the running ones, and the ones that "
              "are not trusted yet (with what the user has to do).", {}, (), list_projects),
-        Tool("start_session", "Start the Remote Control server of a project and wait until it is up. The "
-             "user then picks the returned environment in the Claude app and starts sessions there, as many "
-             "as they like, side by side in the project's folder, without asking again. Its sessions run in "
-             "the permission mode it returns.", {**project, **mode, **keep}, ("project",), start_session),
-        Tool("list_sessions", "List the running Remote Control servers (one per started project, serving every "
-             "session the user opened in it from the Claude app): state, memory, idle time, when a started "
+        Tool("start_session", "Start a project and wait until it is up. With `chats` in the answer, it runs "
+             "chats, each in the session list of the Claude app: the user opens one and writes there, and asks "
+             "you for one more (new_chat). Without, it runs a server: the user picks the returned environment in "
+             "the app and starts sessions there, as many as they like, without asking again. Either way they run "
+             "side by side in the project's folder, in the permission mode it returns.",
+             {**project, **mode, **keep, **chat}, ("project",), start_session),
+        Tool("list_sessions", "List the running Remote Control servers (one per started project, for all of its "
+             "chats, which are named, or for every session the user opened in it from the Claude app): state, memory, "
+             "idle time, when a started "
              "one closes by itself or whether it is kept open.", {}, (), list_sessions),
         Tool("stop_session", "Stop the server of one started project, with every session in it, when the user "
              "asks for it (it closes by itself once idle, unless it is kept open). force also stops it while "
              "its sessions work (interrupting them).",
-             {**project, "force": {"type": "boolean", "description": "stop even while sessions work"}},
+             {**project, "force": {"type": "boolean", "description": "stop even while sessions work"},
+              "chat": {"type": "string", "description": "stop only this chat, named as in list_sessions, when the "
+                                                        "user asks for one chat; the others go on"}},
              ("project",), stop_session),
         Tool("restart_session", "Restart the server of a started project, or of every started project when no "
              "project is given, when the user asks for it. rouseabout reads its configuration again first, so a "
@@ -542,10 +574,20 @@ def tools(list_projects: Run, start_session: Run, list_sessions: Run, stop_sessi
 
 
 def started(project: str, environment: str | None, already_open: bool, mode: str | None,
-            keep_open: bool) -> dict[str, Any]:
-    """What start_session returns once the server is up (`mode`: None for a server started by hand)."""
-    return {"project": project, "environment": environment, "already_open": already_open, "status": "running",
-            "permission_mode": mode, "keep_open": keep_open, "next": STARTED_NEXT}
+            keep_open: bool, chats: list[str] | None = None, added: bool = False) -> dict[str, Any]:
+    """What start_session returns once the server is up (`mode`: None for a server started by hand;
+    `chats`: the names of the project's chats, None when it runs a server; `added`: whether the last
+    one was asked for now)."""
+    found = {"project": project, "environment": environment, "already_open": already_open, "status": "running",
+             "permission_mode": mode, "keep_open": keep_open}
+    if chats is None:
+        return {**found, "next": STARTED_NEXT}
+    return {**found, **({"new_chat": chats[-1]} if added else {}), "chats": chats, "next": CHAT_NEXT}
+
+
+def chat_stopping(project: str, chat: str) -> dict[str, Any]:
+    """What stop_session returns for one chat."""
+    return {"project": project, "chat": chat, "status": "stopping"}
 
 
 def still_starting(project: str, environment: str | None) -> dict[str, Any]:
@@ -588,7 +630,7 @@ class HubTools:
     def tools(self) -> list[Tool]:
         sup = self.sup
         return tools(lambda a: sup.submit(sup.tool_projects), self.start, lambda a: sup.submit(sup.tool_sessions),
-                     lambda a: sup.submit(lambda: sup.tool_stop(a["project"], a.get("force", False))),
+                     lambda a: sup.submit(lambda: sup.tool_stop(a["project"], a.get("force", False), a.get("chat"))),
                      self.restart, lambda a: sup.submit(lambda: sup.tool_restart_hub(a.get("service", False),
                                                                                      a.get("force", False))))
 
@@ -609,13 +651,17 @@ class HubTools:
 
     def start(self, arguments: dict[str, Any]) -> dict[str, Any]:
         opened = self.sup.submit(lambda: self.sup.tool_open(arguments["project"], arguments.get("permission_mode"),
-                                                             arguments.get("keep_open")))
+                                                             arguments.get("keep_open"),
+                                                             arguments.get("new_chat", False),
+                                                             arguments.get("chat_name")))
         deadline = self.clock() + START_WAIT
         while True:
-            status = self.sup.submit(lambda: self.sup.tool_ready(opened["path"], opened["asked"]))
+            status = self.sup.submit(lambda: self.sup.tool_ready(opened["path"], opened["asked"],
+                                                                   opened["chats"]))
             if status == "ready":
                 return started(opened["project"], opened["environment"], opened["already_open"],
-                               self.sup.submit(lambda: self.sup.tool_mode(opened["path"])), opened["keep_open"])
+                               self.sup.submit(lambda: self.sup.tool_mode(opened["path"])), opened["keep_open"],
+                               self.sup.submit(lambda: self.sup.tool_chats(opened["path"])), opened["added"])
             if status != "starting":
                 raise ToolError(f"{opened['project']}: {status}")
             if self.clock() >= deadline:

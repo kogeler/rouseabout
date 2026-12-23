@@ -24,6 +24,8 @@ PERMISSION_MODES = ("default", "acceptEdits", "auto", "dontAsk", "plan", "bypass
 SAFE_EXTRA_FLAGS = ("--verbose", "-v", "--debug", "-d", "--debug-file", "--remote-control-session-name-prefix",
                     "--create-session-in-dir", "--no-create-session-in-dir")
 SPAWN_MODES = ("same-dir", "worktree")
+# How a project runs: interactive chats (`claude --remote-control`), or a `claude remote-control` server.
+LAUNCH_MODES = ("chat", "server")
 CHROME_MODES = ("", "on", "off")
 LOG_FORMATS = ("text", "json")
 UPDATE_MODES = ("idle", "off")
@@ -59,8 +61,9 @@ def without_bootloader(env: Mapping[str, str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class ServerOptions:
-    """Options of one `claude remote-control` server."""
+    """Options of one project's server: a host of chats, or `claude remote-control` (see launch)."""
 
+    launch: str = "chat"
     permission_mode: str = ""
     spawn: str = "same-dir"
     capacity: int = 32
@@ -138,6 +141,21 @@ class Paths:
         return self.data_dir / "claude"
 
     @property
+    def hub_chats(self) -> Path:
+        """The hub's chat (launch = "chat"), kept across reboots: always the same one in the Claude app."""
+        return self.data_dir / "hub-chats.json"
+
+    @property
+    def chats_dir(self) -> Path:
+        """The chats of each project (launch = "chat"), kept across reboots: they end only on request."""
+        return self.data_dir / "chats"
+
+    @property
+    def open_file(self) -> Path:
+        """The started projects, kept across reboots."""
+        return self.data_dir / "open.json"
+
+    @property
     def setup_dir(self) -> Path:
         """An empty folder of rouseabout's own, where `login` has the person enable Remote Control
         in their own Claude configuration (whatever projects they have)."""
@@ -157,12 +175,15 @@ class Config:
     supervisor: SupervisorOptions
     hub: HubOptions = field(default_factory=HubOptions)
 
-    def hub_options(self) -> ServerOptions:
-        """Fixed by rouseabout (hub sessions may only use the supervisor's MCP tools), but for `capacity`
-        and `create_session`, which change no right and follow [defaults]."""
-        return ServerOptions(permission_mode="dontAsk", spawn="same-dir", capacity=self.defaults.capacity,
-                             settings=str(self.paths.hub_settings), chrome="off", name_template=self.hub.name,
-                             create_session=self.defaults.create_session)
+    def hub_options(self, launch: str = "") -> ServerOptions:
+        """Fixed by rouseabout (hub sessions may only use the supervisor's MCP tools), but for `launch`
+        (unless given), `capacity` and `create_session`, which change no right and follow [defaults].
+        A chat has tools that the hub's probe, a print-mode session, does not see: only Read is left."""
+        launch = launch or self.defaults.launch
+        return ServerOptions(launch=launch, permission_mode="dontAsk", spawn="same-dir",
+                             capacity=self.defaults.capacity, settings=str(self.paths.hub_settings), chrome="off",
+                             name_template=self.hub.name, create_session=self.defaults.create_session,
+                             extra_args=("--tools=Read",) if launch == "chat" else ())
 
     def person_env(self, env: dict[str, str]) -> dict[str, str]:
         """The environment of the person's own Claude Code (trust, login, projects' servers): the
@@ -241,13 +262,16 @@ def private_dir(folder: Path, create: bool = False) -> bool:
     return True
 
 
-def write_private(path: Path, text: str) -> None:
-    """Atomic write, mode 0600."""
+def write_private(path: Path, text: str, durable: bool = False) -> None:
+    """Atomic write, mode 0600. `durable`: a power cut leaves the old text or this one, never an empty file."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+        if durable:
+            f.flush()
+            os.fsync(f.fileno())
     tmp.replace(path)
 
 
@@ -428,6 +452,7 @@ def _marker(v):
 def _server_options(table: _Table, home: Path) -> dict[str, Any]:
     out: dict[str, Any] = {}
     specs = {
+        "launch": _choice(LAUNCH_MODES),
         "permission_mode": _mode,
         "spawn": _choice(SPAWN_MODES),
         "capacity": _int(1),
