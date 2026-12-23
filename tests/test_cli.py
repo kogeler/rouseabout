@@ -483,11 +483,11 @@ def test_open_waits_until_the_server_is_up(env, demand, kills):
 
 
 def test_open_already_open(env, demand, kills):
-    from rouseabout.activation import open_file, save_open
-    from rouseabout.config import default_state_file
+    from rouseabout.activation import save_open
+    from rouseabout.config import default_data_dir
     running = project(demand["web"], "web", since=1.0, environment="old/web")  # the name it was started with
     state = demand_state(env, [running])
-    save_open(open_file(default_state_file(env)), {demand["web"]: 1.0})
+    save_open(default_data_dir(env) / "open.json", {demand["web"]: 1.0})
     # Its state says it runs, but nothing is reported before the supervisor has handled the request.
     code, text, sup = call(cli.cmd_open, env, "open", "web",
                            act=lambda sup: demand_state(env, [running], handled=[sup.request()["id"]]))
@@ -609,9 +609,9 @@ def test_a_label_names_its_project_alone(env, kills, tmp_path):
 
 
 def test_started_projects_in_list_status_dry_run_and_completion(env, demand, capsys):
-    from rouseabout.activation import open_file, save_open
-    from rouseabout.config import default_state_file
-    save_open(open_file(default_state_file(env)), {demand["web"]: 1.0})
+    from rouseabout.activation import save_open
+    from rouseabout.config import default_data_dir
+    save_open(default_data_dir(env) / "open.json", {demand["web"]: 1.0})
     text = run_cli(env, "list")[1]
     assert f"open   {demand['web']}  (started)" in text
     assert f"avail  {demand['api']}  (available: rouseabout open work/api)" in text
@@ -637,10 +637,10 @@ def test_started_projects_in_list_status_dry_run_and_completion(env, demand, cap
 
 
 def test_dry_run_shows_the_settings_file_written_for_memory_dir(env, demand, config_file):
-    from rouseabout.activation import open_file, save_open
-    from rouseabout.config import default_state_file
+    from rouseabout.activation import save_open
+    from rouseabout.config import default_data_dir
     from rouseabout.supervisor import settings_file
-    save_open(open_file(default_state_file(env)), {demand["web"]: 1.0})
+    save_open(default_data_dir(env) / "open.json", {demand["web"]: 1.0})
     config_file.write_text('[discovery]\nroots = ["~/projects"]\nmin_depth = 2\n[defaults]\nmemory_dir = "/m/{name}"\n')
     cfg = cli.load_config(None, env)
     web = run_cli(env, "run", "--dry-run")[1].splitlines()[1]
@@ -750,13 +750,13 @@ def test_local_start_session(env, demand, kills):
     use(tools, "start_session", project="web", keep_open=False)
     assert asked[-1]["keep_open"] is False
     assert use(tools, "start_session", project="web", keep_open="yes") == "error: keep_open must be a boolean"
-    from rouseabout.activation import open_file, save_open
-    from rouseabout.config import default_state_file
-    save_open(open_file(default_state_file(env)), {demand["web"]: 1.0})
+    from rouseabout.activation import save_open
+    from rouseabout.config import default_data_dir
+    save_open(default_data_dir(env) / "open.json", {demand["web"]: 1.0})
     tools, _ = local(env, up)  # started already; a relative path is taken from the home folder
     again = use(tools, "start_session", project="./projects/work/web")
     assert (again["project"], again["already_open"], again["status"]) == ("web", True, "running")
-    open_file(default_state_file(env)).unlink()
+    (default_data_dir(env) / "open.json").unlink()
     manual = project(demand["web"], "web", status="served manually", pid=99, since=None, environment=None)
     demand_state(env, [manual])
     tools, _ = local(env, lambda sup: demand_state(env, [manual], handled=[sup.request()["id"]]))

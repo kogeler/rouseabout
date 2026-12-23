@@ -111,7 +111,7 @@ def poke(state: dict, sig: int = signal.SIGUSR1) -> None:
 def opened_set(cfg: Config) -> set[Path]:
     """The supervisor's open set (the started projects), as last saved."""
     try:
-        return set(activation.load_open(activation.open_file(cfg.paths.state_file)))
+        return set(activation.load_open(activation.saved_open(cfg.paths)))
     except UnsafeStateDir as exc:
         raise CliError(str(exc)) from None
 
@@ -195,7 +195,7 @@ def open_project(cfg: Config, arg: str, timeout: float | None, cwd: Path | None 
         payload["tool"] = True
     if keep is not None:
         payload["keep_open"] = keep
-    wanted = 1
+    wanted = 0
     if new_chat:
         payload["new_chat"] = True
     if chat_name is not None:
@@ -403,10 +403,10 @@ def chat_names(project: dict) -> list[str] | None:
 
 
 def server_state(project: dict | None, asked: float, now: float,
-                 fix: str = "stop it with force, then start it again", wanted: int = 1) -> str:
+                 fix: str = "stop it with force, then start it again", wanted: int = 0) -> str:
     """A server asked to start (or restart) at `asked`, as its state-file entry shows it: "running" once
-    up for READY_AFTER, or once at least `wanted` chats are connected (or served by a Remote Control
-    started by hand), "starting", or what went
+    up for READY_AFTER, or once its chats are ready (`wanted`: see chats.ready; or served by a Remote
+    Control started by hand), "starting", or what went
     wrong since. `fix`: what to do about a server whose settings file changed."""
     if project is None:
         return "closed before it was up"

@@ -9,20 +9,27 @@ import os
 from pathlib import Path
 from typing import Any
 
-from rouseabout.config import PERMISSION_MODES, private_dir
+from rouseabout.config import PERMISSION_MODES, Paths, private_dir, write_private
 from rouseabout.discovery import Candidate, labels
 
-__all__ = ["ResolveError", "labels", "load_kept", "load_modes", "load_open", "match", "open_file", "resolve",
-           "save_open"]
+__all__ = ["ResolveError", "labels", "load_kept", "load_modes", "load_open", "match", "old_open_file", "resolve",
+           "save_open", "saved_open"]
 
 
 class ResolveError(ValueError):
     """A project argument names no project, or several."""
 
 
-def open_file(state_file: Path) -> Path:
-    """open.json, next to state.json: it survives a service restart, not a reboot."""
-    return state_file.parent / "open.json"
+def old_open_file(paths: Paths) -> Path:
+    """Where open.json was before 0.17.0: next to state.json, gone at a reboot."""
+    return paths.state_file.parent / "open.json"
+
+
+def saved_open(paths: Paths) -> Path:
+    """The open.json to read: the old one until the supervisor has written the new one. UnsafeStateDir
+    when the state folder is not this user's alone."""
+    old = old_open_file(paths)
+    return old if private_dir(old.parent) and old.exists() and not paths.open_file.exists() else paths.open_file
 
 
 def _entries(path: Path) -> dict[Path, Any]:
@@ -79,13 +86,8 @@ def save_open(path: Path, entries: dict[Path, float], modes: dict[Path, str] | N
               kept: set[Path] | None = None) -> None:
     modes, kept = modes or {}, kept or set()
     private_dir(path.parent, create=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     data = {str(k): _entry(v, modes.get(k), k in kept) for k, v in sorted(entries.items())}
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    tmp.replace(path)
+    write_private(path, json.dumps(data, indent=2), durable=True)
 
 
 def _as_path(arg: str, home: Path, cwd: Path, paths: list[Path]) -> Path | None:

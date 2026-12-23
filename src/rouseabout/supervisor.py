@@ -14,6 +14,7 @@ import re
 import secrets
 import select
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,6 +32,7 @@ from rouseabout.config import (
     PERMISSION_MODES,
     Config,
     ConfigError,
+    Paths,
     ServerOptions,
     UnsafeStateDir,
     load_config,
@@ -54,7 +56,7 @@ REMOTE_RE = re.compile(r"Enable Remote Control\?")
 REMOTE_ERROR = "Remote Control is not enabled in your Claude configuration yet: run `rouseabout login`"
 SETTINGS_CHANGED = "its settings file changed after it started, so it starts no session until it is restarted"
 SERVER_SETTINGS = "settings"  # in the state folder: the settings files written for projects' servers (memory_dir)
-CHATS = "chats"  # in the state folder: the chats of each project (launch = "chat"), written by their host
+OLD_CHATS = "chats"  # in the state folder: where projects' chats were before they were kept across reboots
 # Options of `claude remote-control` that a chat has no use for, or reads otherwise (-v: its version)
 SERVER_ONLY_ARGS = ("-v", "--create-session-in-dir", "--no-create-session-in-dir")
 # Full access was asked for in the configuration or by the person: Claude Code's own setting to not ask
@@ -96,11 +98,11 @@ EXTEND_TIMEOUT = 30.0  # seconds systemd's start or stop timeout is extended by 
 
 
 class AlreadyRunning(Exception):
-    """Another supervisor uses the same state folder."""
+    """Another supervisor uses the same state folder, or data folder."""
 
 
 def acquire_lock(folder: Path) -> int:
-    """Hold the state folder's lock for this process's life: one supervisor per state folder."""
+    """Hold the lock of the state folder (or the data folder) for this process's life: one supervisor each."""
     fd = os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -160,8 +162,8 @@ def needs_consent(opts: ServerOptions) -> bool:
     return opts.launch == "chat" and opts.permission_mode == "bypassPermissions"
 
 
-def _project_file(state_file: Path, folder: str, path: Path) -> Path:
-    return state_file.parent / folder / f"{hashlib.sha256(os.fsencode(path)).hexdigest()[:16]}.json"
+def _project_file(folder: Path, path: Path) -> Path:
+    return folder / f"{hashlib.sha256(os.fsencode(path)).hexdigest()[:16]}.json"
 
 
 def settings_file(state_file: Path, path: Path, opts: ServerOptions) -> str:
@@ -169,11 +171,12 @@ def settings_file(state_file: Path, path: Path, opts: ServerOptions) -> str:
     access, the one rouseabout writes for it in the state folder."""
     if not opts.memory_dir and not needs_consent(opts):
         return opts.settings
-    return str(_project_file(state_file, SERVER_SETTINGS, path))
+    return str(_project_file(state_file.parent / SERVER_SETTINGS, path))
 
 
-def chats_file(state_file: Path, path: Path) -> Path:
-    return _project_file(state_file, CHATS, path)
+def chats_file(paths: Paths, path: Path) -> Path:
+    """The chats of the project at `path`, written by their host."""
+    return _project_file(paths.chats_dir, path)
 
 
 def write_server_settings(target: Path, opts: ServerOptions, memory: Path | None) -> None:
@@ -211,11 +214,11 @@ def build_command(claude_bin: str, path: Path, opts: ServerOptions, settings: st
     return cmd + list(opts.extra_args)
 
 
-def server_command(claude_bin: str, path: Path, opts: ServerOptions, state_file: Path,
+def server_command(claude_bin: str, path: Path, opts: ServerOptions, paths: Paths,
                    own: list[str] | None = None, chats_at: Path | None = None) -> list[str]:
     """The command of a server, as opts.launch says; `own`: how to run this rouseabout; `chats_at`: the
     file of its chats, when not a project's (the hub's)."""
-    settings = settings_file(state_file, path, opts)
+    settings = settings_file(paths.state_file, path, opts)
     if opts.launch == "server":
         return build_command(claude_bin, path, opts, settings)
     cmd = [claude_bin]
@@ -226,7 +229,7 @@ def server_command(claude_bin: str, path: Path, opts: ServerOptions, state_file:
     if opts.chrome:
         cmd.append("--chrome" if opts.chrome == "on" else "--no-chrome")
     cmd += [arg for arg in opts.extra_args if arg not in SERVER_ONLY_ARGS]
-    return chats.host_command(own or service.own_command(), chats_at or chats_file(state_file, path),
+    return chats.host_command(own or service.own_command(), chats_at or chats_file(paths, path),
                               server_name(path, opts), opts.capacity, opts.spawn == "worktree", cmd)
 
 
@@ -341,11 +344,12 @@ class Supervisor:
         self.claude_found: locate.Claude | None = None
         self.claude_error = ""
         self.rejected: list[dict] = []
-        self.opened = activation.load_open(self.open_file)
+        saved = activation.saved_open(cfg.paths)
+        self.opened = activation.load_open(saved)
         # The permission mode each opened project was given, when not the one of [defaults]
-        self.modes = {k: v for k, v in activation.load_modes(self.open_file).items() if k in self.opened}
+        self.modes = {k: v for k, v in activation.load_modes(saved).items() if k in self.opened}
         # The opened projects kept open: never closed for being idle, nor to make room (keep_open)
-        self.kept = activation.load_kept(self.open_file) & set(self.opened)
+        self.kept = activation.load_kept(saved) & set(self.opened)
         self.handled: list[str] = []  # ids of the latest requests handled, for the CLI
         self.calls: queue.SimpleQueue = queue.SimpleQueue()
         # The loop sleeps on this pipe: MCP calls write to it, and so does the C-level signal
@@ -357,6 +361,7 @@ class Supervisor:
         self.mcp_error = ""
         self.hub_env: dict[str, str] = {}
         self.lock_fd: int | None = None
+        self.data_lock: int | None = None  # the started projects and their chats have one supervisor
         self.hub_lock: int | None = None  # held while the hub is prepared and while it runs
         self.last_beat = 0.0
         self.phase = "starting"  # then "running", then "stopping": systemd's timeouts apply to the others
@@ -369,10 +374,6 @@ class Supervisor:
         self.over_limit = False
 
     @property
-    def open_file(self) -> Path:
-        return activation.open_file(self.cfg.paths.state_file)
-
-    @property
     def hub_child(self) -> Child | None:
         return self.children.get(self.cfg.paths.hub_dir)
 
@@ -381,7 +382,17 @@ class Supervisor:
         return str(self.cfg.paths.state_file.parent)
 
     def save_opened(self) -> None:
-        activation.save_open(self.open_file, self.opened, self.modes, self.kept)
+        activation.save_open(self.cfg.paths.open_file, self.opened, self.modes, self.kept)
+
+    def keep_state(self) -> None:
+        """Take over what a version before kept in the state folder, which is gone at a reboot: the
+        started projects (read already) and their chats. Once nothing of that version runs."""
+        paths = self.cfg.paths
+        self.save_opened()
+        activation.old_open_file(paths).unlink(missing_ok=True)
+        old = paths.state_file.parent / OLD_CHATS
+        if old.is_dir() and not paths.chats_dir.exists():
+            shutil.move(old, paths.chats_dir)
 
     def options_for(self, path: Path, options: ServerOptions) -> ServerOptions:
         """A project's options: discovery's, with the permission mode it was started with, if any."""
@@ -454,7 +465,7 @@ class Supervisor:
                 write_server_settings(Path(settings), child.options, memory_dir(child.path, child.options))
             except (OSError, ValueError) as exc:
                 return self._cannot_start(child, f"cannot write its settings file: {exc}")
-        cmd = server_command(claude.path, child.path, child.options, self.cfg.paths.state_file, self.own_command(),
+        cmd = server_command(claude.path, child.path, child.options, self.cfg.paths, self.own_command(),
                              self.chats_at(child))
         child.settings_files = tuple(dict.fromkeys(f for f in (child.options.settings, settings) if f))
         child.settings_stamp = settings_stamp(child.settings_files)  # before the server reads them
@@ -503,7 +514,7 @@ class Supervisor:
 
     def chats_at(self, child: Child) -> Path:
         paths = self.cfg.paths
-        return paths.hub_chats if child.is_hub else chats_file(paths.state_file, child.path)
+        return paths.hub_chats if child.is_hub else chats_file(paths, child.path)
 
     def chats_of(self, child: Child) -> list[dict] | None:
         """The chats of a running project ({name, cwd, connected, working}; none until its host has started them);
@@ -710,14 +721,19 @@ class Supervisor:
     def reap(self) -> None:
         self.hooks = [h for h in self.hooks if h.poll() is None]
         exited = False
-        for child in self.children.values():
+        for child in list(self.children.values()):
             proc = child.proc
             if proc is None or proc.poll() is None:
                 continue
             child.pump.join(PUMP_JOIN)  # read its last lines, which may report a missing login
             exited = True
             child.proc = None
+            chat = child.running_options.launch == "chat" and not child.is_hub
             child.running_options = None
+            if chat and proc.returncode == 0 and chats.over(self.chats_at(child), child.server_id):
+                self.close(child, "closed: its last chat was closed")  # as stop_session does for the last one
+                chats.forget(self.chats_at(child))
+                continue
             child.restarts += 1
             ran = self.clock() - child.started_at
             child.last_error_at = self.wall()
@@ -984,7 +1000,9 @@ class Supervisor:
         options = (child and child.running_options) or options
         if options.launch != "chat":
             return "it runs a server (launch = \"server\"): start more sessions in the Claude app, in its environment"
-        taken = [c["name"] for c in chats.entries(chats.load(chats_file(self.cfg.paths.state_file, path)))]
+        taken = [c["name"] for c in chats.entries(chats.load(chats_file(self.cfg.paths, path)))]
+        if name is not None and name in taken and child is None:
+            return f"it has a chat called {name} already, which comes back when the project is started without a name"
         if name is not None and name in taken:
             return f"it has a chat called {name} already: open it in the Claude app, or give another name"
         if len(taken) >= options.capacity:
@@ -1009,6 +1027,8 @@ class Supervisor:
             return f"it has no chat called {name}, but {', '.join(c['name'] for c in found)}"
         if chat["working"] and not force:
             return f"chat {name} is working: wait, or use force (it interrupts it)"
+        if chat["connected"] and chat["working"] is None and not force:
+            return f"Claude Code does not say whether chat {name} is working: use force to close it all the same"
         if len(found) == 1:
             return self.close_path(path, force)
         self._ask_chats(child, {"close": name})
@@ -1062,7 +1082,7 @@ class Supervisor:
             return "its sessions are working: wait, or use --force"
         self.close(child, "closed on request")
         # Its chats are over; closed for any other reason, they come back when it is opened again.
-        chats.forget(chats_file(self.cfg.paths.state_file, path))
+        chats.forget(chats_file(self.cfg.paths, path))
         return None
 
     def open_project(self, data: dict) -> None:
@@ -1140,7 +1160,7 @@ class Supervisor:
             raise mcp.ToolError(str(exc)) from None
         already = candidate.state == "open" and candidate.path in self.children
         asked = self.wall()
-        before = chats.entries(chats.load(chats_file(self.cfg.paths.state_file, candidate.path)))
+        before = chats.entries(chats.load(chats_file(self.cfg.paths, candidate.path)))
         added = chat_name is not None or (new_chat and already)
         reason = self.open_path(candidate.path, candidates, mode, tool=True, keep=keep, new_chat=new_chat,
                                 chat_name=chat_name)
@@ -1149,7 +1169,7 @@ class Supervisor:
         child = self.children[candidate.path]
         return {"project": candidate.label, "path": candidate.path, "asked": asked, "already_open": already,
                 "environment": child.environment, "keep_open": candidate.path in self.kept,
-                "added": added, "chats": len(before) + 1 if added else 1}
+                "added": added, "chats": len(before) + 1 if added else 0}
 
     def tool_mode(self, path: Path) -> str | None:
         """The permission mode of a started project's server; None when started by hand (unknown)."""
@@ -1164,9 +1184,9 @@ class Supervisor:
         found = None if child is None else self.chats_of(child)
         return None if found is None else [c["name"] for c in found]
 
-    def tool_ready(self, path: Path, asked: float, wanted: int = 1) -> str:
+    def tool_ready(self, path: Path, asked: float, wanted: int = 0) -> str:
         """"ready", "starting", or what went wrong with the server of an opened project (`wanted`:
-        how many chats it must have, when it runs chats)."""
+        see chats.ready, when it runs chats)."""
         child = self.children.get(path)
         if child is None:
             return "closed before it was up"
@@ -1601,11 +1621,19 @@ class Supervisor:
         signal.signal(signal.SIGHUP, self._on_reload)
         signal.signal(signal.SIGUSR1, lambda *_: None)  # CLI requests: only the wake-up
         private_dir(self.cfg.paths.state_file.parent, create=True)  # fail before starting any server
+        private_dir(self.cfg.paths.data_dir, create=True)
         self.lock_fd = acquire_lock(self.cfg.paths.state_file.parent)
+        try:  # a supervisor with another runtime folder would run the same projects and chats
+            self.data_lock = acquire_lock(self.cfg.paths.data_dir)
+        except AlreadyRunning:
+            os.close(self.lock_fd)
+            self.lock_fd = None
+            raise
         wakeup_fd = signal.set_wakeup_fd(self.wake_w, warn_on_full_buffer=False)  # put back when it stops
         self.log(f"supervisor started (pid {os.getpid()}, config {self.cfg.paths.config_file})")
         try:
             self.stop_strays()  # left by a supervisor that died without stopping its servers
+            self.keep_state()
             self.start_mcp()
             # Ready once requests can be taken: the hub's start, which waits for claude, comes after.
             self.write_state()
@@ -1617,8 +1645,9 @@ class Supervisor:
                 sleep(tick)
         finally:
             self.shutdown()
+            os.close(self.data_lock)
             os.close(self.lock_fd)
-            self.lock_fd = None
+            self.data_lock = self.lock_fd = None
             signal.set_wakeup_fd(wakeup_fd)
             self.log("supervisor stopped")
 

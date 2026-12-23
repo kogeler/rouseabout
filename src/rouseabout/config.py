@@ -146,6 +146,16 @@ class Paths:
         return self.data_dir / "hub-chats.json"
 
     @property
+    def chats_dir(self) -> Path:
+        """The chats of each project (launch = "chat"), kept across reboots: they end only on request."""
+        return self.data_dir / "chats"
+
+    @property
+    def open_file(self) -> Path:
+        """The started projects, kept across reboots."""
+        return self.data_dir / "open.json"
+
+    @property
     def setup_dir(self) -> Path:
         """An empty folder of rouseabout's own, where `login` has the person enable Remote Control
         in their own Claude configuration (whatever projects they have)."""
@@ -252,13 +262,16 @@ def private_dir(folder: Path, create: bool = False) -> bool:
     return True
 
 
-def write_private(path: Path, text: str) -> None:
-    """Atomic write, mode 0600."""
+def write_private(path: Path, text: str, durable: bool = False) -> None:
+    """Atomic write, mode 0600. `durable`: a power cut leaves the old text or this one, never an empty file."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+        if durable:
+            f.flush()
+            os.fsync(f.fileno())
     tmp.replace(path)
 
 

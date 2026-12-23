@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 from rouseabout import hub, locate, procscan
-from rouseabout.activation import load_open, open_file
+from rouseabout.activation import load_open, saved_open
 from rouseabout.config import Config, UnsafeStateDir, private_dir
 from rouseabout.discovery import DiscoveryError, discover
 from rouseabout.service import UNIT_NAME, path_problems, unit_path, unit_path_env
@@ -73,7 +73,7 @@ def checks(cfg: Config, env: dict[str, str], run=subprocess.run, which=shutil.wh
 
     results.extend(_hub_checks(cfg, env, run, claude))
     try:
-        opened = set(load_open(open_file(cfg.paths.state_file)))
+        opened = set(load_open(saved_open(cfg.paths)))
         candidates = discover(cfg, opened=opened)
     except (DiscoveryError, UnsafeStateDir) as exc:
         results.append(("error", str(exc)))

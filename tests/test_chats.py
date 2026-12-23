@@ -16,7 +16,7 @@ import pytest
 from conftest import FAKE_PID, Clock, FakeRun, Recorder, calls, wait_for
 from rouseabout import chats, cli, client, hub, procscan, service
 from rouseabout import supervisor as sv
-from rouseabout.activation import open_file, save_open
+from rouseabout.activation import old_open_file, save_open
 from rouseabout.config import ConfigError, ServerOptions
 from rouseabout.mcp import ToolError
 
@@ -36,21 +36,22 @@ def test_the_default_is_chats_and_an_option_brings_the_server_back(load):
         load('[defaults]\nlaunch = "tmux"\n')
 
 
-def test_commands(tmp_path):
-    state, path = tmp_path / "state.json", Path("/p/work/api")
-    file = sv.chats_file(state, path)
-    assert sv.server_command("claude", path, ServerOptions(), state, OWN) == [
+def test_commands(load):
+    paths, path = load("").paths, Path("/p/work/api")
+    file = sv.chats_file(paths, path)
+    assert file.parent == paths.data_dir / "chats"  # not in the runtime folder, which a reboot empties
+    assert sv.server_command("claude", path, ServerOptions(), paths, OWN) == [
         "rouseabout", "_chats", f"--file={file}", "--name=api", "--capacity=32", "--", "claude"]
     opts = ServerOptions(permission_mode="plan", spawn="worktree", capacity=2, settings="/s.json", chrome="on",
                          name_template="{parent}/{name}",
                          extra_args=("-v", "--verbose", "--no-create-session-in-dir", "--create-session-in-dir"))
-    assert sv.server_command("claude", path, opts, state, OWN) == [
+    assert sv.server_command("claude", path, opts, paths, OWN) == [
         "rouseabout", "_chats", f"--file={file}", "--name=work/api", "--capacity=2", "--worktree", "--", "claude",
         "--permission-mode", "plan", "--settings", "/s.json", "--chrome", "--verbose"]
-    assert sv.server_command("claude", path, ServerOptions(chrome="off"), state)[:len(service.own_command())] \
+    assert sv.server_command("claude", path, ServerOptions(chrome="off"), paths)[:len(service.own_command())] \
         == service.own_command()
-    assert "--no-chrome" in sv.server_command("claude", path, ServerOptions(chrome="off"), state)
-    assert sv.server_command("claude", path, ServerOptions(launch="server"), state)[1] == "remote-control"
+    assert "--no-chrome" in sv.server_command("claude", path, ServerOptions(chrome="off"), paths)
+    assert sv.server_command("claude", path, ServerOptions(launch="server"), paths)[1] == "remote-control"
 
 
 def test_full_access_does_not_wait_for_a_confirmation(tmp_path):
@@ -72,7 +73,7 @@ def test_dry_run(env, projects, load, tmp_path):
     claude.write_text("#!/bin/sh\n")
     claude.chmod(0o755)
     cfg = load(f'[supervisor]\nclaude_bin = "{claude}"\n')
-    save_open(open_file(cfg.paths.state_file), {app: 1.0})
+    save_open(cfg.paths.open_file, {app: 1.0})
     import io
     out = io.StringIO()
     assert cli.main(["run", "--dry-run"], env, out) == 0
@@ -97,7 +98,9 @@ def test_the_file_and_readiness(tmp_path):
     assert not file.exists() and list(chats.asks(file).iterdir()) == []
     up, down = {"connected": True}, {"connected": False}
     assert chats.ready([up]) and chats.ready([up, up], 2)
-    assert not (chats.ready([up], 2) or chats.ready([up, down]) or chats.ready([]) or chats.ready(None))
+    assert chats.ready([down, up]) and chats.ready([down, up], 2)  # one that fails holds back no other
+    assert not (chats.ready([up], 2) or chats.ready([up, down], 2) or chats.ready([down]) or chats.ready([])
+                or chats.ready(None))
 
 
 # -- a host ----------------------------------------------------------------------------------
@@ -232,6 +235,33 @@ def test_one_chat_is_closed_with_what_it_left(host, fake_claude):
     assert h.leftovers == {} and h.chats[0].proc.poll() is None  # the other one goes on
 
 
+def test_a_chat_being_closed_when_the_host_stops_does_not_come_back(host):
+    h = host(how="stubborn")
+    h.restore()
+    more(h)
+    until(h, connected(h, 2))
+    chats.ask(h.file, {"close": "app"})
+    h.step()
+    assert len(h.chats) == 2  # it still runs, and its name is free
+    h._on_stop()
+    again = host()
+    again.restore()
+    assert [c.name for c in again.chats] == ["app 2"]
+
+
+def test_a_lowered_capacity_ends_no_chat(host):
+    h = host()
+    h.restore()
+    more(h)
+    h.obey()
+    h.save()
+    again = host(capacity=1)
+    again.restore()
+    more(again)
+    again.obey()
+    assert [c.name for c in again.chats] == ["app", "app 2"] and "no chat app added: capacity reached" in again.lines
+
+
 def test_closing_a_chat_that_does_not_stop_or_does_not_run(host):
     h = host(how="stubborn")
     h.restore()
@@ -293,6 +323,17 @@ def test_a_question_nobody_answers(host):
     assert "chat app: not connected after 60s, stopping it" in h.lines and "chat app: Yes, I accept?" in h.lines
 
 
+def test_a_chat_that_ends_before_it_connects_is_not_over(host):
+    """Only a chat someone could write in was left with /exit; at a boot, the network may not be up yet."""
+    h = host(how="ask")
+    h.restore()
+    until(h, lambda: "accept" in h.chats[0].screen)
+    time.sleep(0.2)  # its handler is in place
+    os.kill(h.chats[0].proc.pid, signal.SIGUSR2)
+    assert until(h, lambda: h.chats[0].proc is None) == 1
+    assert "chat app: exited with code 0" in h.lines and len(chats.entries(chats.load(h.file))) == 1
+
+
 def test_connected_as_the_screen_says(host):
     h = host(how="screen")
     h.restore()
@@ -330,6 +371,21 @@ def test_a_removed_worktree(host, tmp_path):
     h.restore()
     until(h, connected(h))
     assert h.chats[0].name == "app 2" and h.chats[0].cwd == h.folder and h.chats[0].id != "old"
+    assert any("is gone, and its conversation (old) with it" in line for line in h.lines)
+
+
+def test_a_list_that_cannot_be_read_is_not_written_over(tmp_path):
+    lines = []
+    h = chats.Host(tmp_path / "c.json", "app", 3, False, ["claude"], tmp_path, {"HOME": str(tmp_path)}, lines.append)
+    for broken in ("", '{"chats": [{"na', "[]"):
+        h.file.write_text(broken)
+        h.restore()
+        h.save()
+        assert h.file.with_suffix(".broken").read_text() == broken and "cannot be read" in lines.pop()
+        assert [c["name"] for c in chats.entries(chats.load(h.file))] == ["app"]
+        h.saved = ""
+    h.restore()
+    assert not lines
 
 
 def test_claude_cannot_run(host, tmp_path):
@@ -404,12 +460,69 @@ def sup(env, load, projects, fake_claude, tmp_path):
         s.stop_children(list(s.children.values()))
 
 
+def all_connected(s, app, count):
+    found = s.chats_of(s.children[app]) or []
+    return len(found) == count and all(c["connected"] for c in found)
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_reboot_ends_no_chat(sup, fake_claude, killed):
+    """The runtime folder is empty then: the started projects start by themselves, each of their chats
+    goes on where it was, and only one that was stopped is over."""
+    s, app = sup()
+    assert s.open_path(app, mode="plan", keep=True) is None
+    s.launch_due()
+    assert wait_for(lambda: all_connected(s, app, 1))
+    for number, name in enumerate(("login bug", "docs"), 2):
+        assert s.open_path(app, chat_name=name) is None
+        assert wait_for(lambda count=number: all_connected(s, app, count))
+    assert s.close_chat(app, "docs", False) is None
+    assert wait_for(lambda: s.tool_chats(app) == ["app", "login bug"])
+    before = {c["name"]: c["id"] for c in chats.entries(chats.load(sv.chats_file(s.cfg.paths, app)))}
+    if killed:  # the power went: nobody stopped anything
+        for call in calls(fake_claude[1]):
+            if "pid" in call and procscan.alive(call["pid"]):
+                os.kill(call["pid"], signal.SIGKILL)
+        s.children[app].proc.kill()
+        s.children[app].proc.wait()
+    else:
+        s.shutdown()
+    shutil.rmtree(s.cfg.paths.state_file.parent, ignore_errors=True)
+
+    started = len(calls(fake_claude[1]))
+    again, _ = sup()
+    assert again.modes == {app: "plan"} and again.kept == {app}
+    again.launch_due()  # nobody asked for it
+    assert wait_for(lambda: all_connected(again, app, 2))
+    after = {c["name"]: c["id"] for c in chats.entries(chats.load(sv.chats_file(again.cfg.paths, app)))}
+    assert after == before and set(after) == {"app", "login bug"}
+    resumed = [c["chat"][:3] for c in calls(fake_claude[1])[started:] if "chat" in c]
+    assert sorted(resumed) == sorted([f"--remote-control={n}", "--resume", i] for n, i in before.items())
+
+
+def test_what_a_version_before_kept_is_taken_over(sup):
+    s, app = sup()
+    paths = s.cfg.paths
+    old = paths.state_file.parent / "chats"
+    save_open(old_open_file(paths), {app: 1.0})
+    old.mkdir(mode=0o700)
+    file = old / sv.chats_file(paths, app).name
+    file.write_text('{"chats": []}')
+    s, _ = sup()
+    assert s.opened == {app: 1.0}
+    s.keep_state()
+    assert not old_open_file(paths).exists() and str(app) in paths.open_file.read_text()
+    assert not old.exists() and sv.chats_file(paths, app).read_text() == '{"chats": []}'
+    s.keep_state()  # nothing left to take
+    assert sv.chats_file(paths, app).exists()
+
+
 def test_open_add_restart_and_close(sup, fake_claude, projects):
     s, app = sup("[defaults]\ncapacity = 2\n")
     tools = hub.HubTools(s)
-    file = sv.chats_file(s.cfg.paths.state_file, app)
+    file = sv.chats_file(s.cfg.paths, app)
     opened = s.tool_open("app")
-    assert opened["chats"] == 1 and not opened["added"] and s.tool_chats(app) is None
+    assert opened["chats"] == 0 and not opened["added"] and s.tool_chats(app) is None
     assert s.tool_ready(app, opened["asked"]) == "starting"
     s.launch_due()
     child = s.children[app]
@@ -433,16 +546,17 @@ def test_open_add_restart_and_close(sup, fake_claude, projects):
     ids = [c["id"] for c in chats.entries(chats.load(file))]
     s.restart_servers([child], force=True)
     s.launch_due()
-    assert wait_for(lambda: s.tool_ready(app, 0, 2) == "ready")
+    assert wait_for(lambda: all_connected(s, app, 2))
     assert [c["id"] for c in chats.entries(chats.load(file))] == ids
 
     pids = [c["pid"] for c in calls(fake_claude[1])]
     s.close(child, "closed for being idle")
     assert file.exists()  # they come back when it is opened again
+    assert "comes back when the project is started" in s.open_path(app, chat_name="login bug")
     assert not any(Path(f"/proc/{pid}").exists() for pid in pids)
     s.open_path(app)
     s.launch_due()
-    assert wait_for(lambda: s.tool_ready(app, 0, 2) == "ready")
+    assert wait_for(lambda: all_connected(s, app, 2))
     assert s.close_path(app, force=True) is None
     assert not file.exists()  # stopped on request: over
     # A name for the first chat of a project; asked for once more before it runs
@@ -474,6 +588,43 @@ def test_one_chat_is_stopped(sup, fake_claude, monkeypatch):
     assert wait_for(lambda: s.tool_chats(app) == ["app"])
     s.close_project({"path": str(app), "chat": "app", "force": True})  # the last one: the project
     assert app not in s.children
+
+
+def test_leaving_the_last_chat_closes_the_project(sup, fake_claude):
+    s, app = sup()
+    s.open_path(app, keep=True)
+    s.launch_due()
+    assert wait_for(lambda: s.tool_ready(app, 0) == "ready")
+    child, file = s.children[app], sv.chats_file(s.cfg.paths, app)
+
+    def leave():
+        os.kill(next(c["pid"] for c in reversed(calls(fake_claude[1])) if "chat" in c), signal.SIGUSR2)
+        assert wait_for(lambda: child.proc.poll() is not None)
+
+    leave()
+    chats.ask(file, {"add": "next"})  # asked for just then: it is what comes next
+    s.reap()
+    assert s.children[app] is child and child.proc is None
+    child.next_start = 0.0
+    s.launch_due()
+    assert wait_for(lambda: s.tool_ready(app, 0) == "ready") and s.tool_chats(app) == ["next"]
+    leave()
+    s.reap()
+    assert app not in s.children and app not in s.opened and app not in s.kept and not file.exists()
+
+
+def test_a_chat_that_may_be_working_is_not_closed(sup, monkeypatch):
+    s, app = sup()
+    s.open_path(app)
+    found = [{"name": n, "cwd": str(app), "connected": True, "working": None} for n in ("app", "b")]
+    monkeypatch.setattr(s, "chats_of", lambda child: found)
+    asked = []
+    monkeypatch.setattr(s, "_ask_chats", lambda child, what: asked.append(what))
+    assert "does not say whether chat b is working" in s.close_chat(app, "b", False) and not asked
+    assert s.close_chat(app, "b", True) is None and asked == [{"close": "b"}]
+    found[1]["connected"] = False  # it waits to start again: nothing to interrupt
+    assert s.close_chat(app, "b", False) is None
+    monkeypatch.undo()
 
 
 def test_no_chat_can_be_added(sup, projects):
@@ -577,7 +728,7 @@ def test_the_service_starts_again_after_launch_changed(sup, fake_claude, first, 
         return {"chat" if "chat" in c else "server" for c in started}
 
     one, app, started_one = begin(first)
-    file = sv.chats_file(one.cfg.paths.state_file, app)
+    file = sv.chats_file(one.cfg.paths, app)
     ids = [c["id"] for f in (file, one.cfg.paths.hub_chats) for c in chats.entries(chats.load(f))]
     finish(one)
     two, _, started_two = begin(second)
@@ -602,7 +753,7 @@ def test_a_state_entry_with_chats():
 def test_open_one_more_chat(env, projects, load, tmp_path, monkeypatch):
     app = projects.add("app")
     cfg = load("")
-    save_open(open_file(cfg.paths.state_file), {app: 1.0})
+    save_open(cfg.paths.open_file, {app: 1.0})
     entry = {"name": "app", "label": "app", "path": str(app), "status": "running", "since": 1.0, "pid": 5,
              "environment": "app", "chats": [{"name": "app", "connected": True}]}
     state = {"pid": 4242, "projects": [entry], "handled": []}
@@ -630,7 +781,7 @@ def test_chats_by_name_from_the_clients(env, projects, load, monkeypatch):
     import io
     app = projects.add("app")
     cfg = load("")
-    save_open(open_file(cfg.paths.state_file), {app: 1.0})
+    save_open(cfg.paths.open_file, {app: 1.0})
     entry = {"name": "app", "label": "app", "path": str(app), "status": "running", "since": 1.0, "pid": 5,
              "environment": "app", "chats": [{"name": "app", "connected": True}]}
     state = {"pid": 4242, "projects": [entry], "handled": [], "rejected": []}

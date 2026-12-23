@@ -15,7 +15,7 @@ import pytest
 from conftest import FAKE_PID, Clock, Recorder, calls, fake_proc, wait_for
 from rouseabout import procscan
 from rouseabout import supervisor as sv
-from rouseabout.activation import open_file, save_open
+from rouseabout.activation import save_open
 
 PROC = Path("/proc")
 pytestmark = pytest.mark.usefixtures("server_launch")
@@ -207,7 +207,7 @@ def test_server_killed_alone_takes_what_it_started_along(sup, fake_claude, proje
     alpha = projects.add("alpha")
     s = sup(PROC)
     s.env["FAKE_SESSION"] = "command"
-    save_open(open_file(s.cfg.paths.state_file), {alpha: 1.0})
+    save_open(s.cfg.paths.open_file, {alpha: 1.0})
     s.opened = {alpha: 1.0}
     s.sync()
     s.hub_child.next_start = float("inf")
@@ -306,7 +306,7 @@ def test_supervisor_killed_then_started_again(env, load, fake_claude, projects, 
     cfg = load(None)
     full_env = {**os.environ, **env, "FAKE_SESSION": "command", "FAKE_LOG": str(log),
                 "PYTHONPATH": str(Path(sv.__file__).parents[1])}
-    save_open(open_file(cfg.paths.state_file), {alpha: 1.0})
+    save_open(cfg.paths.open_file, {alpha: 1.0})
 
     def servers():
         """Every fake claude server, session and process started by a session that is alive now."""

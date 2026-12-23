@@ -30,8 +30,8 @@ def make_sup(env, load, projects, fake_claude, tmp_path):
         """A supervisor with alpha started on request. The hub always runs, but only starts here with hub=True."""
         cfg = load(f'[supervisor]\nclaude_bin = "{script}"\nstop_timeout = "1s"\n{extra}')
         if opened:
-            from rouseabout.activation import open_file, save_open
-            save_open(open_file(cfg.paths.state_file), {p: 1.0 for p in opened})
+            from rouseabout.activation import save_open
+            save_open(cfg.paths.open_file, {p: 1.0 for p in opened})
         rec = Recorder()
         proc_root = tmp_path / "proc"
         proc_root.mkdir(exist_ok=True)
@@ -754,7 +754,7 @@ def state_of(s):
 
 
 def open_json(s):
-    return json.loads((s.cfg.paths.state_file.parent / "open.json").read_text())
+    return json.loads(s.cfg.paths.open_file.read_text())
 
 
 def test_start_refresh_and_close(on_demand, home, tmp_path):
@@ -830,7 +830,7 @@ def test_started_projects_survive_a_restart_and_are_pruned(on_demand, home, proj
     again.sync()
     assert a not in again.children and again.opened == {} and open_json(again) == {}
     assert any(m.startswith("no longer eligible (untrusted") for m in again.rec.messages("alpha"))
-    (again.cfg.paths.state_file.parent / "open.json").write_text("{broken")
+    again.cfg.paths.open_file.write_text("{broken")
     assert on_demand().opened == {}
 
 
@@ -1367,7 +1367,7 @@ def test_permission_modes_follow_the_configuration_and_survive_a_restart(on_dema
     assert again.modes == {} and str(b) not in open_json(again)
     again.shutdown()
     # Modes are read only for opened projects, and only known ones.
-    (again.cfg.paths.state_file.parent / "open.json").write_text(json.dumps({
+    again.cfg.paths.open_file.write_text(json.dumps({
         str(a): {"at": 1.0, "mode": "yolo"}, str(b): {"at": True, "mode": "plan"}, "/x": {"mode": "plan"}}))
     third = on_demand()
     assert third.opened == {a: 1.0} and third.modes == {}
@@ -2100,6 +2100,12 @@ def test_the_wakeup_pipe_is_never_left_behind(make_sup):
         with pytest.raises(sv.AlreadyRunning):
             second.run(tick=0, sleep=lambda _: None)
         assert signal.set_wakeup_fd(-1) == -1
+        os.close(fd)
+        # With another runtime folder, it would still run the same projects and chats
+        fd = sv.acquire_lock(first.cfg.paths.data_dir)
+        with pytest.raises(sv.AlreadyRunning, match=str(first.cfg.paths.data_dir)):
+            second.run(tick=0, sleep=lambda _: None)
+        assert second.lock_fd is None and signal.set_wakeup_fd(-1) == -1
         os.close(fd)
         fd = None
         first.run(tick=0, sleep=lambda _: first._on_stop())

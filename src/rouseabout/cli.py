@@ -65,13 +65,13 @@ def find_claude(cfg: Config, env) -> str:
 def cmd_run(cfg: Config, args, env, out) -> int:
     if args.dry_run:
         claude = find_claude(cfg, env)
-        hub_cmd = server_command(claude, cfg.paths.hub_dir, cfg.hub_options(), cfg.paths.state_file,
+        hub_cmd = server_command(claude, cfg.paths.hub_dir, cfg.hub_options(), cfg.paths,
                                  chats_at=cfg.paths.hub_chats)
         print(f"cd {shlex.quote(str(cfg.paths.hub_dir))} && CLAUDE_CONFIG_DIR="
               f"{shlex.quote(str(cfg.paths.hub_config_dir))} {shlex.join(hub_cmd)}", file=out)
         for c in candidates_of(cfg):
             if c.serve:
-                cmd = server_command(claude, c.path, c.options, cfg.paths.state_file)
+                cmd = server_command(claude, c.path, c.options, cfg.paths)
                 print(f"cd {shlex.quote(str(c.path))} && {shlex.join(cmd)}", file=out)
         return 0
     try:

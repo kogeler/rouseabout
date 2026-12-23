@@ -10,17 +10,15 @@ from rouseabout.discovery import discover, labels
 
 
 def test_open_file_round_trip(tmp_path):
-    state = tmp_path / "run" / "rouseabout" / "state.json"
-    path = activation.open_file(state)
-    assert path == state.parent / "open.json"
+    path = tmp_path / "data" / "rouseabout" / "open.json"
     assert activation.load_open(path) == {}  # no folder yet
     activation.save_open(path, {Path("/p/b"): 2.0, Path("/p/a"): 1.5})
     assert activation.load_open(path) == {Path("/p/a"): 1.5, Path("/p/b"): 2.0}
     assert path.stat().st_mode & 0o777 == 0o600
     assert list(json.loads(path.read_text())) == ["/p/a", "/p/b"]
-    path.with_suffix(".tmp").write_text("left by a crash")
+    path.with_name("open.json.tmp").write_text("left by a crash")
     activation.save_open(path, {})
-    assert activation.load_open(path) == {} and not path.with_suffix(".tmp").exists()
+    assert activation.load_open(path) == {} and not path.with_name("open.json.tmp").exists()
 
 
 @pytest.mark.parametrize("text", ["broken", "[]", '{"rel": 1}', '{"/a": "x"}', '{"/a": true}'])
@@ -187,6 +185,17 @@ def test_remote_enabled(tmp_path):
     assert hub.remote_enabled(tmp_path)
     (tmp_path / ".claude.json").write_text("[]")
     assert not hub.remote_enabled(tmp_path)
+
+
+def test_the_open_file_of_a_version_before_is_read_until_there_is_a_new_one(load):
+    paths = load("").paths
+    old = activation.old_open_file(paths)
+    assert paths.open_file.parent == paths.data_dir and old.parent == paths.state_file.parent
+    assert activation.saved_open(paths) == paths.open_file
+    activation.save_open(old, {Path("/p/a"): 1.0})
+    assert activation.saved_open(paths) == old
+    activation.save_open(paths.open_file, {})
+    assert activation.saved_open(paths) == paths.open_file
 
 
 def test_open_file_keeps_modes_and_kept_projects(tmp_path):

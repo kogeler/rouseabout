@@ -6,8 +6,9 @@
 starts one host per project (`rouseabout _chats`, this module), which stands where a `claude
 remote-control` server stands otherwise: it leads the process session, and its chats are its direct
 children, each in a pseudo-terminal that nobody types in. The chats are recorded in a file, so that
-they come back, as the same chats in the app, when the host starts again. The supervisor asks for
-one more, or to close one, with a file in a folder next to that one.
+they come back, as the same chats in the app, when the host starts again, after a reboot too: a chat
+ends only when it is asked to. The supervisor asks for one more, or to close one, with a file in a
+folder next to that one.
 """
 
 from __future__ import annotations
@@ -79,9 +80,12 @@ def running(file: Path, server_id: str) -> list[dict[str, Any]] | None:
              "working": c.get("working")} for c in entries(data)]
 
 
-def ready(chats: Any, wanted: int = 1) -> bool:
-    """Whether at least `wanted` chats are there, all of them connected (reachable from the app)."""
-    return isinstance(chats, list) and len(chats) >= wanted and all(c.get("connected") is True for c in chats)
+def ready(chats: Any, wanted: int = 0) -> bool:
+    """Whether a chat can be reached from the app: any of them, or, with `wanted`, the last of that many
+    (the one just added). One that does not connect holds back none of the others."""
+    if not isinstance(chats, list) or len(chats) < wanted:
+        return False
+    return any(c.get("connected") is True for c in (chats[-1:] if wanted else chats))
 
 
 def name_problem(name: str) -> str | None:
@@ -101,6 +105,11 @@ def ask(file: Path, what: dict[str, Any]) -> None:
     private_dir(file.parent, create=True)
     private_dir(asks(file), create=True)
     write_private(asks(file) / f"{time.time_ns():020}-{secrets.token_hex(4)}.json", json.dumps(what))
+
+
+def over(file: Path, server_id: str) -> bool:
+    """Whether the host started as `server_id` left no chat, and none was asked for since."""
+    return running(file, server_id) == [] and not any(asks(file).glob("*.json"))
 
 
 def forget(file: Path) -> None:
@@ -151,8 +160,14 @@ class Host:
     # -- the file ------------------------------------------------------------
     def restore(self) -> None:
         """The chats of the previous start, and the ones asked for since, else a new one."""
+        data = load(self.file)
+        if "chats" not in data and self.file.exists():  # never written over: it says which chats there were
+            aside = self.file.with_suffix(".broken")
+            self.file.replace(aside)
+            self.log(f"the list of chats cannot be read: kept as {aside}; `claude --resume` in the folder "
+                     "lists the conversations")
         self.chats = [Chat(c["name"], c["id"], Path(c["cwd"]), c.get("worktree") is True)
-                      for c in entries(load(self.file))][:self.capacity]
+                      for c in entries(data)]  # all of them: a lowered capacity ends none
         self.obey()
         if not self.chats:
             self.add(None)
@@ -161,16 +176,16 @@ class Host:
         text = json.dumps({"server": self.env.get(SERVER_VAR, ""), "chats": [
             {"name": c.name, "id": c.id, "cwd": str(c.cwd), "worktree": c.worktree, "connected": c.connected,
              "working": c.working if c.proc is not None else None}
-            for c in self.chats]}, indent=2)
+            for c in self.chats if c.closing is None]}, indent=2)  # one being closed never comes back
         if text != self.saved:
             private_dir(self.file.parent, create=True)
-            write_private(self.file, text)
+            write_private(self.file, text, durable=True)
             self.saved = text
 
     def add(self, name: str | None) -> None:
         """One more chat, called `name`, else like the project (with a number, from the second one on)."""
-        taken = {c.name for c in self.chats}
-        if len(self.chats) >= self.capacity or name in taken:  # the supervisor checked: asked for twice
+        taken = {c.name for c in self.chats if c.closing is None}
+        if len(taken) >= self.capacity or name in taken:  # the supervisor checked: asked for twice
             self.log(f"no chat {name or self.name} added: " + ("it exists" if name in taken else "capacity reached"))
             return
         names = (self.name if n == 1 else f"{self.name} {n}" for n in range(1, len(taken) + 2))
@@ -199,6 +214,8 @@ class Host:
     # -- one chat --------------------------------------------------------------
     def start(self, chat: Chat) -> None:
         if not chat.cwd.is_dir():  # its worktree was removed, and its conversation belongs there
+            self.log(f"chat {chat.name}: its folder {chat.cwd} is gone, and its conversation ({chat.id}) with it: "
+                     "it begins a new one in the project's folder")
             chat.cwd, chat.id = self.folder, str(uuid.uuid4())
         transcript = self.config_dir / "projects" / encode_project_path(str(chat.cwd)) / f"{chat.id}.jsonl"
         known = transcript.exists()
@@ -266,7 +283,8 @@ class Host:
             return
         self.leftovers[chat.mark] = self.clock() + STOP_TIMEOUT
         self.sweep(chat.mark, signal.SIGTERM)
-        if code == 0 or chat.closing is not None:  # /exit, or closed on request
+        # Closed on request, or /exit: Claude Code exits with 143 after SIGTERM, 129 after SIGHUP (2.1.355)
+        if chat.closing is not None or (code == 0 and chat.connected):
             self.chats.remove(chat)
             self.log(f"chat {chat.name}: closed")
             return
