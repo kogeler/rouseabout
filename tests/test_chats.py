@@ -13,11 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FAKE_PID, Clock, FakeRun, Recorder, calls, wait_for
-from rouseabout import chats, cli, client, hub, procscan, service
+from conftest import Clock, FakeRun, Recorder, calls, wait_for
+from rouseabout import chats, cli, client, hub, procscan, service, transcripts
 from rouseabout import supervisor as sv
 from rouseabout.activation import old_open_file, save_open
 from rouseabout.config import ConfigError, ServerOptions
+from rouseabout.discovery import encode_project_path
 from rouseabout.mcp import ToolError
 
 OWN = ["rouseabout"]
@@ -93,8 +94,8 @@ def test_the_file_and_readiness(tmp_path):
     assert chats.entries({"chats": 5}) == []
     chats.ask(file, {"add": "b"})
     assert [json.loads(f.read_text()) for f in chats.asks(file).iterdir()] == [{"add": "b"}]
-    chats.forget(file)  # nor does what was asked for come back with the next start
-    chats.forget(file)
+    chats.forget(file, tmp_path, "x", 1.0, tmp_path)  # nor does what was asked for come back with the next start
+    chats.forget(file, tmp_path, "x", 1.0, tmp_path)
     assert not file.exists() and list(chats.asks(file).iterdir()) == []
     up, down = {"connected": True}, {"connected": False}
     assert chats.ready([up]) and chats.ready([up, up], 2)
@@ -340,6 +341,76 @@ def test_connected_as_the_screen_says(host):
     until(h, connected(h))
 
 
+def say(h, chat, text, at="2026-12-23T10:00:00Z"):
+    """Someone writes in a chat: its transcript has a conversation."""
+    file = transcripts.transcript(h.transcripts, chat.cwd, chat.id)
+    file.write_text(json.dumps({"type": "user", "cwd": str(chat.cwd), "timestamp": at,
+                                "message": {"content": text}}) + "\n")
+
+
+def test_what_is_over_is_recorded_and_comes_back(host, fake_claude, tmp_path):
+    """Stopped, left with /exit or /clear, its folder gone: each with why; one nobody wrote in is nothing."""
+    h = host(capacity=9)
+    h.wall = lambda: 5.0
+    h.restore()
+    for name in ("stopped", "left", "cleared", "empty"):
+        more(h, name)
+    until(h, connected(h, 5))
+    by = {c.name: c for c in h.chats}
+    ids = {n: c.id for n, c in by.items()}
+    for name in ("stopped", "left", "cleared"):
+        say(h, by[name], f"about {name}")
+    for name in ("stopped", "stopped", "empty"):
+        chats.ask(h.file, {"close": name})
+    os.kill(by["left"].proc.pid, signal.SIGUSR2)
+    until(h, lambda: {c.name for c in h.chats} == {"app", "cleared"})
+    record = h.config_dir / "sessions" / f"{by['cleared'].proc.pid}.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "sessionId": "new"}))
+    h.step()
+    gone = chats.Chat("tree", "t", tmp_path / "tree")
+    gone.cwd.mkdir()
+    transcripts.transcript(h.transcripts, gone.cwd, "t").parent.mkdir()
+    say(h, gone, "in a worktree")
+    gone.cwd.rmdir()
+    h.chats.append(gone)
+    until(h, connected(h, 3))
+    closed = {c["name"]: c for c in chats.entries(chats.load(h.file), "closed")}
+    assert {n: (c["id"], c["why"]) for n, c in closed.items()} == {
+        "stopped": (ids["stopped"], "stopped on request"), "left": (ids["left"], "left with /exit"),
+        "cleared": (ids["cleared"], "its chat went on with another conversation (/clear, /resume)"),
+        "tree": ("t", "its folder is gone")}
+    assert closed["left"]["closed_at"] == 5.0 and closed["left"]["last_active"] == 1798020000.0
+    # Brought back, in its folder, with its conversation; asked for twice, once
+    for _ in range(2):
+        chats.ask(h.file, {"add": "again", "resume": ids["left"], "cwd": closed["left"]["cwd"]})
+    until(h, connected(h, 4))
+    assert calls(fake_claude[1])[-1]["chat"][:3] == ["--remote-control=again", "--resume", ids["left"]]
+    assert "no chat again added: it exists" in h.lines
+    assert ids["left"] not in {c["id"] for c in chats.entries(chats.load(h.file), "closed")}
+
+
+def test_a_conversation_open_elsewhere_is_not_opened_twice(host, monkeypatch, fake_claude):
+    h = host()
+    h.restore()
+    chat, used = h.chats[0], {h.chats[0].id}
+    monkeypatch.setattr(transcripts, "in_use", lambda _config: used)
+    assert h.step() == 1 and chat.proc is None and "is open in another Claude Code" in h.lines[0]
+    assert not calls(fake_claude[1])
+    used.clear()  # closed there
+    h.clock.now += chats.RETRY_BASE
+    until(h, connected(h))
+
+
+def test_a_waiting_chat_is_closed_with_its_conversation(host):
+    h = host(how="fail")
+    h.restore()
+    transcripts.transcript(h.transcripts, h.folder, "x").parent.mkdir(exist_ok=True)
+    say(h, h.chats[0], "hello")
+    until(h, lambda: h.chats[0].proc is None and h.chats[0].failures)
+    h.close("app")
+    assert not h.chats and [c["why"] for c in h.closed] == ["stopped on request"]
+
+
 def test_it_follows_the_chat(host, tmp_path):
     """/clear starts another session, a worktree another folder: both are what comes back."""
     h = host()
@@ -393,7 +464,6 @@ def test_claude_cannot_run(host, tmp_path):
     h.command = [str(tmp_path / "gone")]
     h.restore()
     assert h.step() == 1 and "chat app: cannot start" in h.lines[0]
-    assert chats._born(FAKE_PID) == ""
 
 
 def test_a_stop_is_passed_on(host):
@@ -643,6 +713,78 @@ def test_no_chat_can_be_added(sup, projects):
     assert s.tool_chats(Path("/nope")) is None
 
 
+def test_chats_are_found_and_brought_back(sup, fake_claude, tmp_path):
+    """All of it through the hub's tools: idle, stopped, picked by name, renamed, from a terminal."""
+    s, app = sup("[defaults]\ncapacity = 2\n")
+    tools = {t.name: t.run for t in hub.HubTools(s).tools()}
+    root, file = s.cfg.paths.transcripts_root, sv.chats_file(s.cfg.paths, app)
+
+    def write(session, text):
+        transcripts.transcript(root, app, session).write_text(json.dumps(
+            {"type": "user", "cwd": str(app), "timestamp": "2026-12-23T10:00:00Z", "message": {"content": text}}))
+
+    def found(**arguments):
+        return {c.get("name", c["id"]): c for c in tools["list_chats"](arguments)["chats"]}
+
+    def start(**arguments):
+        asked = s.tool_open("app", new_chat=arguments.get("new_chat", False), chat_name=arguments.get("chat_name"),
+                            resume=arguments.get("resume_chats"))
+        s.launch_due()
+        assert wait_for(lambda: s.tool_ready(app, 0, asked["chats"]) == "ready")
+        return asked
+
+    write("terminal", "from a terminal")
+    start(chat_name="login bug")
+    start(chat_name="docs")
+    ids = {c["name"]: c["id"] for c in chats.entries(chats.load(file))}
+    for name, session in ids.items():
+        write(session, f"about {name}")
+    assert {n: c["state"] for n, c in found(project="app").items()} == {
+        "login bug": "open", "docs": "open", "terminal": "closed"}
+    with pytest.raises(ToolError, match="app: chat docs is open"):
+        tools["start_session"]({"project": "app", "resume_chats": ["docs"]})
+    with pytest.raises(ToolError, match="2 chats already"):
+        tools["start_session"]({"project": "app", "resume_chats": ["terminal"]})
+
+    s.close(s.children[app], "closed after 4h 0m idle")  # overnight
+    listed = found()  # nobody remembers the project
+    assert set(listed) == {"login bug", "docs"} and listed["docs"]["state"] == "paused"
+    assert listed["docs"]["why"] == "closed after 4h 0m idle" and listed["docs"]["project"] == "app"
+    assert found(search="LOGIN about").keys() == {"login bug"}
+
+    assert start(resume_chats=["login bug"])["resumed"] == ["login bug"]  # that one alone
+    assert s.tool_chats(app) == ["login bug"]
+    assert calls(fake_claude[1])[-1]["chat"][:3] == ["--remote-control=login bug", "--resume", ids["login bug"]]
+    assert found()["docs"]["state"] == "closed" and "other chats" in found()["docs"]["why"]
+    result = tools["start_session"]({"project": "app", "resume_chats": [ids["docs"]], "chat_name": "manual"})
+    assert result["resumed_chats"] == ["manual"] and result["chats"] == ["login bug", "manual"]
+
+    tools["stop_session"]({"project": "app", "force": True})
+    assert {c["state"] for c in found().values()} == {"closed"} and "with its project" in found()["manual"]["why"]
+    s.open_project({"path": str(app), "resume_chats": ["terminal"]})  # as `rouseabout mcp` asks
+    s.launch_due()
+    assert wait_for(lambda: s.tool_ready(app, 0, 1) == "ready") and s.tool_chats(app) == ["app"]
+    assert calls(fake_claude[1])[-1]["chat"][:3] == ["--remote-control=app", "--resume", "terminal"]
+    s.open_project({"path": str(app), "resume_chats": ["nope"]})
+    assert "no chat nope is known" in s.rejected[-1]["reason"]
+    for wrong in (5, "docs", [], [5]):
+        s.open_project({"path": str(app), "resume_chats": wrong})
+        assert "malformed request" in s.rejected[-1]["reason"]
+    tools["stop_session"]({"project": "app", "force": True})
+    with pytest.raises(ToolError, match="0 chats, and room for 2"):
+        tools["start_session"]({"project": "app", "resume_chats": [*ids.values(), "terminal"]})
+    asked = start(resume_chats=list(ids.values()))  # all of them at once
+    assert set(asked["resumed"]) == set(s.tool_chats(app)) == {"login bug", "manual"}
+    s.open_project({"path": str(tmp_path), "resume_chats": ["docs"]})
+    assert "not a project" in s.rejected[-1]["reason"]
+
+
+def test_a_server_brings_no_chat_back(sup):
+    s, _ = sup('[defaults]\nlaunch = "server"\n')
+    with pytest.raises(ToolError, match="not chats: none can be brought back"):
+        s.tool_open("app", resume=["x"])
+
+
 def test_what_only_the_person_can_do(sup, projects, fake_claude):
     """A chat would ask in its terminal: checked before, from what Claude Code records."""
     run = FakeRun({(str(fake_claude[0]), "auth"): (0, '{"loggedIn": false}')})
@@ -796,7 +938,10 @@ def test_chats_by_name_from_the_clients(env, projects, load, monkeypatch):
             state["handled"] = [sent[-1]["id"]]
         if answer["reason"]:
             state["rejected"] = [{"id": sent[-1]["id"], "reason": answer["reason"]}]
-        if "chat_name" in sent[-1]:
+        if "chat_name" not in sent[-1]:
+            back = sent[-1].get("resume_chats", [])
+            entry["chats"] = [*entry["chats"], *({"name": n, "connected": True} for n in back)]
+        else:
             entry["chats"] = [*entry["chats"], {"name": sent[-1]["chat_name"], "connected": True}]
 
     monkeypatch.setattr(client, "poke", poke)
@@ -810,6 +955,33 @@ def test_chats_by_name_from_the_clients(env, projects, load, monkeypatch):
     tools = {t.name: t for t in client.LocalTools(lambda: cfg, clock=lambda: next(ticks),
                                                   sleep=lambda _: None).tools()}
     assert tools["stop_session"].run({"project": "app", "chat": "b"})["status"] == "stopping"
+    back = tools["start_session"].run({"project": "app", "resume_chats": ["abc"], "chat_name": "old one"})
+    assert sent[-1]["resume_chats"] == ["abc"] and back["resumed_chats"] == ["old one"]
+    file = sv.chats_file(cfg.paths, app)
+    chats.ask(file, {})  # makes its folder
+    file.write_text(json.dumps({"chats": [{"name": "old one", "id": "abc", "cwd": str(app)}]}))
+    assert [c["state"] for c in tools["list_chats"].run({"project": "app"})["chats"]] == ["open"]
+    with pytest.raises(ToolError, match="unknown project"):
+        tools["list_chats"].run({"project": "nope"})
+    out = io.StringIO()
+    assert cli.main(["open", "app", "--resume", "abc", "--resume", "def"], env, out) == 0
+    assert sent[-1]["resume_chats"] == ["abc", "def"] and out.getvalue().startswith('brought back "abc", "def" in app')
+    write = cfg.paths.transcripts_root / encode_project_path(str(app))
+    write.mkdir(parents=True, exist_ok=True)
+    for n in range(31):
+        (write / f"s{n}.jsonl").write_text(json.dumps({"type": "user", "cwd": str(app), "message": {"content": "hi"}}))
+    out = io.StringIO()
+    assert cli.main(["chats", "app"], env, out) == 0
+    text = out.getvalue()
+    assert "app: -  (hi)  [not recorded" in text and text.endswith("2 more: --skip 30, or --search\n")
+    out = io.StringIO()
+    assert cli.main(["chats", "app", "--state", "open", "--skip", "-1"], env, out) == 0
+    assert out.getvalue() == f"open   abc  {'-':<22}  app: old one  (nobody wrote in it)\n"
+    out = io.StringIO()
+    assert cli.main(["chats", "--json"], env, out) == 0 and json.loads(out.getvalue())["chats"][0]["empty"] is True
+    monkeypatch.setattr(client, "read_state", lambda _cfg: (_ for _ in ()).throw(client.CliError("down")))
+    assert [c["state"] for c in tools["list_chats"].run({})["chats"]] == ["paused"]
+    monkeypatch.setattr(client, "read_state", lambda _cfg: state)
     answer["reason"] = "it has no chat called b"
     with pytest.raises(ToolError, match="app: it has no chat called b"):
         tools["stop_session"].run({"project": "app", "chat": "b"})

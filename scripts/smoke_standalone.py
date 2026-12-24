@@ -29,6 +29,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -39,7 +40,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 # The MCP tools, in the order the hub and `rouseabout mcp` list them.
-TOOLS = ("list_projects", "start_session", "list_sessions", "stop_session", "restart_session", "restart_hub")
+TOOLS = ("list_projects", "start_session", "list_sessions", "list_chats", "stop_session", "restart_session",
+         "restart_hub")
 FAKE_CLAUDE = """#!/bin/sh
 LOG={log}
 case "$1" in
@@ -64,7 +66,7 @@ case "$1" in
         exec sleep 300 ;;
     -p) printf '%s' '{{"type": "system", "subtype": "init", "tools": ["Read", "EndConversation", '
         printf '%s' '"mcp__rouseabout__list_projects", "mcp__rouseabout__start_session", '
-        printf '%s' '"mcp__rouseabout__list_sessions", "mcp__rouseabout__stop_session", '
+        printf '%s' '"mcp__rouseabout__list_sessions", "mcp__rouseabout__list_chats", "mcp__rouseabout__stop_session", '
         printf '%s' '"mcp__rouseabout__restart_session", '
         printf '%s\\n' '"mcp__rouseabout__restart_hub"]}}'
         exec sleep 300 ;;
@@ -342,9 +344,9 @@ def project_chats(exe: Path, root: Path) -> None:
 
     names = ("hub", "smoke-app", "login_bug")
 
-    def back(times: int, what: str) -> None:
+    def back(times: int, what: str, which: tuple[str, ...] = names) -> None:
         wait_for(what, lambda: connected("hub", 1) and connected("smoke-app", 2))
-        for name in names:
+        for name in which:
             first, last = seen(name)[0], seen(name)[-1]
             if len(seen(name)) != times or last[1:] != ("--resume", first[2]):
                 fail(f"{name}: the same chat was expected back: {seen(name)}")
@@ -384,6 +386,11 @@ def project_chats(exe: Path, root: Path) -> None:
         back(3, "every chat to come back")
         print("ok launch changed back to chat after a kill: the servers are gone, the same chats are back")
 
+        project = box.projects / "smoke-app"
+        folder = box.home / ".claude" / "projects" / re.sub("[^A-Za-z0-9]", "-", str(project))
+        for name in names[1:]:  # someone wrote in each of them
+            (folder / f"{seen(name)[0][2]}.jsonl").write_text(json.dumps(
+                {"type": "user", "cwd": str(project), "message": {"content": f"about {name}"}}) + "\n")
         print(box.cli(exe, env, "close", "smoke-app", "--chat", "login bug", "--force"))
         wait_for("one chat to close", lambda: connected("smoke-app", 1) and not alive(seen("login_bug")[-1][0]))
         if not alive(seen("smoke-app")[-1][0]):
@@ -391,6 +398,14 @@ def project_chats(exe: Path, root: Path) -> None:
         print(box.cli(exe, env, "close", "smoke-app", "--force"))
         if any(alive(pid) for name in names[1:] for pid, *_ in seen(name)):
             fail("a closed project left chats")
+        found = json.loads(box.cli(exe, env, "chats", "smoke-app", "--json"))["chats"]
+        if {(c["name"], c["state"], c["first_message"]) for c in found} != {
+                ("smoke-app", "closed", "about smoke-app"), ("login bug", "closed", "about login_bug")}:
+            fail(f"the closed chats are not found: {found}")
+        print(box.cli(exe, env, "open", "smoke-app", "--resume", "login bug", "--resume", "smoke-app"))
+        back(4, "the closed chats to come back", names[1:])
+        print("ok chats: closed ones are found, and come back with their conversations")
+        box.cli(exe, env, "close", "smoke-app", "--force")
     finally:
         stop(supervisor)
     wait_for("the hub's chat to stop", lambda: not alive(seen("hub")[-1][0]), timeout=10)
@@ -484,13 +499,18 @@ def stdio_tools(exe: Path, box: Sandbox, env: dict[str, str]) -> None:
              ("tools/call", {"name": "start_session", "arguments": {"project": "smoke-app"}}),
              ("tools/call", {"name": "list_sessions", "arguments": {}}),
              ("tools/call", {"name": "restart_session", "arguments": {"force": True}}),
-             ("tools/call", {"name": "stop_session", "arguments": {"project": "smoke-app", "force": True}})]
+             ("tools/call", {"name": "stop_session", "arguments": {"project": "smoke-app", "force": True}}),
+             ("tools/call", {"name": "list_chats", "arguments": {"project": "smoke-app", "search": "old bug"}})]
+    project = box.projects / "smoke-app"  # a conversation that a terminal left
+    old = box.home / ".claude" / "projects" / re.sub("[^A-Za-z0-9]", "-", str(project)) / "old-session.jsonl"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text(json.dumps({"type": "user", "cwd": str(project), "message": {"content": "the old bug"}}) + "\n")
     lines = [json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
              for n, (method, params) in enumerate(calls, 1)]
     lines.insert(1, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
     done = run([exe, "mcp", "--config", box.config], env=env, input="\n".join(lines) + "\n", timeout=120)
     answers = [json.loads(line) for line in done.stdout.splitlines()]  # nothing but MCP messages
-    if [a.get("id") for a in answers] != [1, 2, 3, 4, 5, 6] or done.stderr:
+    if [a.get("id") for a in answers] != [1, 2, 3, 4, 5, 6, 7] or done.stderr:
         fail(f"rouseabout mcp answered:\n{done.stdout}{done.stderr}")
     names = [t["name"] for t in answers[1]["result"]["tools"]]
     if names != list(TOOLS):
@@ -501,12 +521,14 @@ def stdio_tools(exe: Path, box: Sandbox, env: dict[str, str]) -> None:
         if result.get("isError") is not False:
             fail(f"rouseabout mcp: {answer}")
         values.append(json.loads(result["content"][0]["text"]))
-    started, sessions, restarted, stopped = values
+    started, sessions, restarted, stopped, found = values
     if started["status"] != "running" or [s["name"] for s in sessions["sessions"]] != ["hub", "smoke-app"] \
             or [(r["project"], r["status"]) for r in restarted["restarted"]] != [("smoke-app", "running")] \
-            or stopped["status"] != "stopped":
+            or stopped["status"] != "stopped" \
+            or [(c["id"], c["state"], c["first_message"]) for c in found["chats"]] != [
+                ("old-session", "closed", "the old bug")]:
         fail(f"rouseabout mcp: {values}")
-    print("ok rouseabout mcp: start_session, list_sessions, restart_session, stop_session over stdio")
+    print("ok rouseabout mcp: start_session, list_sessions, restart_session, stop_session, list_chats over stdio")
 
 
 def systemd(exe: Path, root: Path) -> None:

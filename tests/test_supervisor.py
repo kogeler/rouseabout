@@ -983,7 +983,8 @@ def test_hub_runs_restricted_in_its_own_folder_and_configuration(on_demand, home
     assert paths.hub_settings.stat().st_mode & 0o777 == 0o600
     assert not paths.hub_settings.with_name("hub-probe.json").exists()
     assert ("info", "hub", "hub sessions get these tools only: EndConversation, Read, "
-            "mcp__rouseabout__list_projects, mcp__rouseabout__list_sessions, mcp__rouseabout__restart_hub, "
+            "mcp__rouseabout__list_chats, mcp__rouseabout__list_projects, "
+            "mcp__rouseabout__list_sessions, mcp__rouseabout__restart_hub, "
             "mcp__rouseabout__restart_session, mcp__rouseabout__start_session, mcp__rouseabout__stop_session"
             ) in s.rec.records
     assert call_["tool_search"] == "false"
@@ -1326,7 +1327,7 @@ def test_permission_modes(on_demand, home, tmp_path):
     ask(s, "open", a, keep_open="yes")
     s.step()
     assert [r["reason"] for r in state_of(s)["rejected"]] == [
-        "malformed request: permission_mode, tool, keep_open, new_chat or chat_name"] * 4
+        "malformed request: permission_mode, tool, keep_open, new_chat, chat_name or resume_chats"] * 4
     # A request from `rouseabout mcp` (tool) for a new project, and one with a mode.
     ask(s, "open", b, tool=True)
     s.step()

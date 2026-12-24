@@ -19,7 +19,9 @@ def echo(arguments):
     return {"echo": arguments}
 
 
-TOOLS = [mcp.Tool("echo", "Echo.", {"text": {"type": "string"}, "loud": {"type": "boolean"}}, ("text",), echo)]
+TOOLS = [mcp.Tool("echo", "Echo.", {"text": {"type": "string"}, "loud": {"type": "boolean"},
+                                   "ids": {"type": "array", "items": {"type": "string"}},
+                                   "skip": {"type": "integer"}}, ("text",), echo)]
 
 
 @pytest.fixture
@@ -70,7 +72,9 @@ def test_initialize_list_and_call(server):
     assert call(server, "ping")["result"] == {}
     tools = call(server, "tools/list")["result"]["tools"]
     assert tools == [{"name": "echo", "description": "Echo.", "inputSchema": {
-        "type": "object", "properties": {"text": {"type": "string"}, "loud": {"type": "boolean"}},
+        "type": "object", "properties": {"text": {"type": "string"}, "loud": {"type": "boolean"},
+                                         "ids": {"type": "array", "items": {"type": "string"}},
+                                         "skip": {"type": "integer"}},
         "required": ["text"], "additionalProperties": False}}]
     result = call(server, "tools/call", {"name": "echo", "arguments": {"text": "hi", "loud": True}})["result"]
     assert result["isError"] is False and json.loads(result["content"][0]["text"]) == {
@@ -83,6 +87,10 @@ def test_initialize_list_and_call(server):
     ({"text": "a", "path": "/etc"}, "unknown arguments: ['path']"),
     ({"text": 3}, "text must be a string"),
     ({"text": "a", "loud": "yes"}, "loud must be a boolean"),
+    ({"text": "a", "ids": "b"}, "ids must be a list of strings, not empty"),
+    ({"text": "a", "ids": []}, "ids must be a list of strings, not empty"),
+    ({"text": "a", "ids": ["b"], "skip": True}, "skip must be a number, 0 or more"),
+    ({"text": "a", "skip": -1}, "skip must be a number, 0 or more"),
     ([], "arguments must be an object"),
 ])
 def test_tool_errors(server, arguments, error):
@@ -289,3 +297,8 @@ def test_a_bug_without_a_log():
                          "params": {"name": "echo", "arguments": {"text": "bug"}}}, tools)
     assert answer["error"]["code"] == -32603
     assert mcp.answer("not a message", tools)["error"]["code"] == -32600
+
+
+def test_lists_and_numbers_are_taken():
+    arguments = {"text": "a", "ids": ["b", "c"], "skip": 0}
+    assert TOOLS[0].check(arguments) == arguments

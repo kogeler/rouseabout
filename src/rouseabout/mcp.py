@@ -52,8 +52,15 @@ class Tool:
             raise ToolError(f"unknown arguments: {sorted(unknown)}" if unknown else f"missing arguments: {missing}")
         for key, value in arguments.items():
             spec = self.schema["properties"][key]
-            if not isinstance(value, {"string": str, "boolean": bool}[spec["type"]]):
-                raise ToolError(f"{key} must be a {spec['type']}")
+            kind = spec["type"]
+            if kind == "array":  # of strings
+                if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+                    raise ToolError(f"{key} must be a list of strings, not empty")
+            elif kind == "integer":
+                if type(value) is not int or value < 0:  # not a boolean, which Python takes for one
+                    raise ToolError(f"{key} must be a number, 0 or more")
+            elif not isinstance(value, {"string": str, "boolean": bool}[kind]):
+                raise ToolError(f"{key} must be a {kind}")
             if "enum" in spec and value not in spec["enum"]:
                 raise ToolError(f"{key} must be one of: {', '.join(spec['enum'])}")
         return arguments
