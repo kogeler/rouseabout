@@ -1327,7 +1327,7 @@ def test_permission_modes(on_demand, home, tmp_path):
     ask(s, "open", a, keep_open="yes")
     s.step()
     assert [r["reason"] for r in state_of(s)["rejected"]] == [
-        "malformed request: permission_mode, tool, keep_open, new_chat, chat_name or resume_chat"] * 4
+        "malformed request: permission_mode, tool, keep_open, new_chat, chat_name or resume_chats"] * 4
     # A request from `rouseabout mcp` (tool) for a new project, and one with a mode.
     ask(s, "open", b, tool=True)
     s.step()

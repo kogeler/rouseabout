@@ -42,6 +42,7 @@ rouseabout service logs -f # what the supervisor and Claude Code print
 | A session refuses to read a GitHub repository other than the project's, even a public one ("GitHub access is scoped to…") | It runs in a `claude remote-control` server, whose sessions Claude Code gives its instructions for cloud sessions. Use `launch = "chat"` (the default since 0.17.0), then `rouseabout reload --apply` |
 | `chat …: not connected after 60s` in the logs | The chat asks something in its terminal, where nobody answers: the next lines show what. Run `claude` once in that folder, answer it, and the next try works; or use `launch = "server"` (also when it is the hub's chat) |
 | A chat is no longer in the app | Its project closed for being idle, or it was stopped: ask the hub for the project's chats, and to bring that one back ([Finding a chat again](hub.md#finding-a-chat-again)). To keep a project from closing, ask to keep it open, or change `idle_stop` |
+| `chat …: its conversation … is open in another Claude Code` in the logs | A terminal or an editor has that conversation open, and two would write in it: close it there, the chat starts within 5 minutes |
 | A started project never closes | It is kept open (`status`, `list_sessions` say so): `rouseabout open --no-keep-open`, or ask the hub. Or something its sessions started still runs (a dev server, `tmux`…): it counts as work. Stop it, or `rouseabout close --force` |
 
 ## Limitations

@@ -132,7 +132,7 @@ def with_closed(closed: list[dict[str, Any]], more: Iterable[dict[str, Any] | No
     return [*(c for c in closed if c["id"] not in ids), *new][-CLOSED_KEPT:]
 
 
-def pause(file: Path, why: str, now: float, root: Path) -> None:
+def pause(file: Path, project: Path, why: str, now: float, root: Path) -> None:
     """The project was closed, but not its chats: they come back when it starts. Its host does not run."""
     data = load(file)
     if not entries(data):
@@ -140,17 +140,18 @@ def pause(file: Path, why: str, now: float, root: Path) -> None:
     for chat in entries(data):
         found = transcripts.read(transcripts.transcript(root, chat["cwd"], chat["id"]))
         chat.update(connected=False, working=None, last_active=found.last_active if found else None)
-    write_private(file, json.dumps({**data, "paused": {"at": now, "why": why}}, indent=2), durable=True)
+    write_private(file, json.dumps({**data, "project": str(project), "paused": {"at": now, "why": why}},
+                                   indent=2), durable=True)
 
 
-def forget(file: Path, why: str, now: float, root: Path) -> None:
+def forget(file: Path, project: Path, why: str, now: float, root: Path) -> None:
     """The chats are over: the next start begins a new one. Its host does not run."""
     for old in asks(file).glob("*.json"):
         old.unlink(missing_ok=True)
     data = load(file)
     closed = with_closed(entries(data, "closed"), (closing(c, why, now, root) for c in entries(data)))
     if closed:
-        write_private(file, json.dumps({"project": data.get("project"), "chats": [], "closed": closed}, indent=2),
+        write_private(file, json.dumps({"project": str(project), "chats": [], "closed": closed}, indent=2),
                       durable=True)
     else:
         file.unlink(missing_ok=True)
@@ -194,6 +195,7 @@ class Host:
         self.leftovers: dict[str, float] = {}  # marks of chats that are over -> when what they left is killed
         self.stopping: float | None = None  # since when
         self.saved = ""
+        self.kept: Any = None  # what of it must outlive a power cut: not whether a chat works right now
 
     # -- the file ------------------------------------------------------------
     def restore(self) -> None:
@@ -219,8 +221,9 @@ class Host:
             "closed": self.closed}, indent=2)
         if text != self.saved:
             private_dir(self.file.parent, create=True)
-            write_private(self.file, text, durable=True)
-            self.saved = text
+            kept = [(c.name, c.id, c.cwd) for c in self.chats if c.closing is None], self.closed
+            write_private(self.file, text, durable=kept != self.kept)
+            self.saved, self.kept = text, kept
 
     def over(self, chat: Chat, why: str) -> None:
         """Record that its conversation is over here."""
@@ -271,6 +274,11 @@ class Host:
                      "it begins a new one in the project's folder")
             self.over(chat, "its folder is gone")
             chat.cwd, chat.id = self.folder, str(uuid.uuid4())
+        if chat.id in transcripts.in_use(self.config_dir):  # two would write in one conversation
+            self.log(f"chat {chat.name}: its conversation ({chat.id}) is open in another Claude Code (a terminal, an "
+                     "editor): close it there, the chat starts once it is")
+            self._failed(chat)
+            return
         known = transcripts.transcript(self.transcripts, chat.cwd, chat.id).exists()
         cmd = [self.command[0], f"--remote-control={chat.name}", *(["--resume"] if known else ["--session-id"]),
                chat.id, *(["--worktree"] if chat.worktree and not known else []), *self.command[1:]]
@@ -311,7 +319,7 @@ class Host:
         record = self._record(chat)
         if isinstance(record.get("sessionId"), str) and isinstance(record.get("cwd"), str):
             if record["sessionId"] != chat.id:
-                self.over(chat, "its chat went on with another conversation (/clear)")
+                self.over(chat, "its chat went on with another conversation (/clear, /resume)")
                 self.closed = [c for c in self.closed if c["id"] != record["sessionId"]]
             chat.id, chat.cwd = record["sessionId"], Path(record["cwd"])
         chat.working = record["status"] != "idle" if isinstance(record.get("status"), str) else None

@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from rouseabout import __version__, chats, client, completion, doctor, hub, locate, mcp, service
+from rouseabout import __version__, chats, client, completion, doctor, history, hub, locate, mcp, service
 from rouseabout.client import CliError, candidates_of, poke, read_state, state_project
 from rouseabout.config import (
     CONFIG_DIR_VAR,
@@ -139,10 +139,24 @@ def cmd_list(cfg: Config, args, env, out) -> int:
     return 0
 
 
+def cmd_chats(cfg: Config, args, env, out) -> int:
+    found = client.list_chats(cfg, args.project, None, args.search, args.state or "", max(args.skip, 0))
+    if args.json:
+        print(json.dumps(found, indent=2, ensure_ascii=False), file=out)
+        return 0
+    for chat in found["chats"]:
+        about = chat.get("title") or chat.get("first_message") or "nobody wrote in it"
+        print(f"{chat['state']:<6} {chat['id']}  {chat.get('last_active', '-'):<22}  {chat['project']}: "
+              f"{chat.get('name') or '-'}  ({about})" + (f"  [{chat['why']}]" if chat.get("why") else ""), file=out)
+    if found["not_shown"]:
+        print(f"{found['not_shown']} more: --skip {args.skip + history.SHOWN}, or --search", file=out)
+    return 0
+
+
 def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep, wall=time.time) -> int:
     opened = client.open_project(cfg, args.project, None if args.no_wait else args.timeout,
                                  clock=clock, sleep=sleep, wall=wall, keep=args.keep_open,
-                                 new_chat=args.new_chat, chat_name=args.chat)
+                                 new_chat=args.new_chat, chat_name=args.chat, resume=args.resume)
     label, result = opened.label, opened.project
     if args.no_wait:
         print(f"open requested for {label}", file=out)
@@ -154,6 +168,10 @@ def cmd_open(cfg: Config, args, env, out, clock=time.monotonic, sleep=time.sleep
               "Claude app under the name it was started with", file=out)
         return 0
     name = result.get("environment") or label
+    if args.resume:
+        names = ", ".join(f"\"{c['name']}\"" for c in result["chats"][-len(args.resume):])
+        print(f"brought back {names} in {label}: in the Claude app's session list", file=out)
+        return 0
     if args.chat is not None or (args.new_chat and opened.already):
         print(f"started chat \"{result['chats'][-1]['name']}\" in {label}: open it in the Claude app's session list",
               file=out)
@@ -535,7 +553,7 @@ def cmd_completion(cfg: Config, args, env, out) -> int:
 STATE_ONLY_COMMANDS = ("status", "restart", "completion", "close", "mcp")
 
 COMMANDS = {
-    "run": cmd_run, "status": cmd_status, "list": cmd_list,
+    "run": cmd_run, "status": cmd_status, "list": cmd_list, "chats": cmd_chats,
     "restart": cmd_restart, "reload": cmd_reload, "config": cmd_config, "doctor": cmd_doctor,
     "service": cmd_service, "completion": cmd_completion, "open": cmd_open, "close": cmd_close,
     "trust": cmd_trust, "login": cmd_login, "mcp": cmd_mcp,
@@ -567,9 +585,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="start one more chat in a project that is open already (launch = \"chat\")")
     p.add_argument("--chat", metavar="NAME",
                    help="the name of the chat it starts (in a project that is open already, of one more)")
+    p.add_argument("--resume", metavar="CHAT", action="append",
+                   help="bring back this chat, with its conversation: its id in `rouseabout chats`, or its name "
+                        "(can be given several times)")
     p.add_argument("--no-wait", action="store_true", help="return once the request is sent")
     p.add_argument("--timeout", type=float, default=30.0, metavar="SECONDS",
                    help="how long to wait for the server (default: 30)")
+    p = sub.add_parser("chats", help="show the chats of a project, open or closed, and what they were about")
+    p.add_argument("project", nargs="?",
+                   help="project name (api, work/api) or path (default: the chats rouseabout ran in every project)")
+    p.add_argument("--search", default="", metavar="WORDS",
+                   help="only the ones with these words in their name, title or first message")
+    p.add_argument("--state", choices=history.STATES, help="only the ones in this state")
+    p.add_argument("--skip", type=int, default=0, metavar="N", help="leave out the N latest ones")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
     p = sub.add_parser("close", help="stop the server of a started project")
     p.add_argument("project", help="project name (api, work/api) or path")
     p.add_argument("--chat", metavar="NAME", help="close only this chat of the project")

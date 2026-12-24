@@ -11,6 +11,11 @@ Open items only.
   trusts the workflow file and the environment, whatever the branch), and consider
   required reviewers.
 
+- [ ] Check in the Claude app what `resume_chats` leads to: how a conversation that rouseabout
+  never ran is shown, whether one brought back under another name (`chat_name`) gets that
+  name there, and whether one left with `/exit` is the same chat again. (Checked: a chat
+  whose project closed for being idle comes back as the same one.)
+
 ## Optional: architectural changes (only if the tool proves useful)
 
 Each item here means a large rewrite.

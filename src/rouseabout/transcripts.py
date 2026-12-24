@@ -22,11 +22,13 @@ TEXT_MAX = 200  # characters kept of a first message or a title
 # What Claude Code writes as the user's although nobody typed it: commands, their output, notifications.
 _NOT_TYPED = re.compile(r"\s*</?(?:command|local-command|bash|task|background|system|conversation|tool|assistant|"
                         r"user)\b")
+_COMMAND = re.compile(r"<command-name>\s*(/[^<]+?)\s*</command-name>")
+_ARGUMENTS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
 @dataclass(frozen=True)
 class Conversation:
-    first: str  # the first message someone wrote ("": not near its start)
+    first: str  # the first message someone wrote, or command the model answered ("": not near its start)
     title: str  # the person's title, else Claude Code's; "" without one
     cwd: str  # the folder it began in; "" when it does not say
     last_active: float  # when the last message was written
@@ -50,17 +52,34 @@ def _entry(line: bytes) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _typed(entry: dict[str, Any]) -> str:
-    """What someone wrote, when the entry is a message of theirs, else ""."""
+def _texts(entry: dict[str, Any]) -> list[str]:
+    """The texts of a user's entry, whoever wrote them."""
     message = entry.get("message")
     if (entry.get("type") != "user" or not isinstance(message, dict)
             or any(entry.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary"))):
-        return ""
+        return []
     content = message.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-    texts = [b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+    return [b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text"
              and isinstance(b.get("text"), str)] if isinstance(blocks, list) else []
-    return one_line(" ".join(t for t in texts if not _NOT_TYPED.match(t)))
+
+
+def _typed(entry: dict[str, Any]) -> str:
+    """What someone wrote, when the entry is a message of theirs, else ""."""
+    return one_line(" ".join(t for t in _texts(entry) if not _NOT_TYPED.match(t)))
+
+
+def _command(entry: dict[str, Any]) -> str:
+    """The command an entry runs, with its arguments (/review 12), else ""."""
+    found = _COMMAND.search(text := " ".join(_texts(entry)))
+    arguments = _ARGUMENTS.search(text)
+    return one_line(f"{found[1]} {arguments[1] if arguments else ''}") if found else ""
+
+
+def _answered(entry: dict[str, Any]) -> bool:
+    """Whether the model wrote it: Claude Code answers some commands (/clear, /cost) by itself."""
+    message = entry.get("message")
+    return entry.get("type") == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>"
 
 
 def _time(entry: dict[str, Any]) -> float | None:
@@ -82,14 +101,15 @@ def _lines(file: Path, start: int, size: int) -> Iterator[bytes]:
 
 def read(file: Path) -> Conversation | None:
     """The conversation in a transcript; None when there is none, or nobody wrote in it."""
-    first = cwd = custom = title = ""
+    first = command = cwd = custom = title = ""
     last = None
     try:
         info = os.stat(file)
         for line in _lines(file, 0, HEAD):
             entry = _entry(line)
             cwd = cwd or (entry["cwd"] if isinstance(entry.get("cwd"), str) else "")
-            first = _typed(entry)
+            command = _command(entry) or command
+            first = _typed(entry) or (command if _answered(entry) else "")
             if first:
                 break
         if not first and info.st_size <= HEAD:

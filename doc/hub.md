@@ -9,7 +9,7 @@ Seven tools of an MCP server that the supervisor runs on `127.0.0.1`:
 | Tool | What it does |
 | --- | --- |
 | `list_projects` | The projects that can be started, the running ones (also one served by a Remote Control started by hand), and the ones that are not trusted yet, which say to run `rouseabout trust <path>`. Folders that are gone or that the configuration leaves out are not named (`rouseabout list` shows them) |
-| `start_session` | Starts a project's server, named as in `list_projects` (`api`, `work/api`) or by path, waits until it is up and returns the environment name to pick in the app (the name the server runs with), the permission mode its sessions run in and whether it is kept open; a server whose settings file changed since it started is reported, not "ready". `permission_mode` (optional) sets that mode: see [Permission modes](#permission-modes). `keep_open` (optional) keeps it open: see [Started projects](#started-projects). `new_chat` (optional) starts one more chat in a started project, `chat_name` (optional) a chat with that name ([Several sessions in one project](#several-sessions-in-one-project)). `resume_chat` (optional) brings back a chat that is not open: see [Finding a chat again](#finding-a-chat-again) |
+| `start_session` | Starts a project's server, named as in `list_projects` (`api`, `work/api`) or by path, waits until it is up and returns the environment name to pick in the app (the name the server runs with), the permission mode its sessions run in and whether it is kept open; a server whose settings file changed since it started is reported, not "ready". `permission_mode` (optional) sets that mode: see [Permission modes](#permission-modes). `keep_open` (optional) keeps it open: see [Started projects](#started-projects). `new_chat` (optional) starts one more chat in a started project, `chat_name` (optional) a chat with that name ([Several sessions in one project](#several-sessions-in-one-project)). `resume_chats` (optional) brings back a chat that is not open: see [Finding a chat again](#finding-a-chat-again) |
 | `list_sessions` | The running servers: environment name, state, memory, idle time, when a started one closes (or that it is kept open), the permission mode of a project's sessions, its chats by name (whether each is connected, and works), and the Claude Code version each one runs (an older one until it restarts after an update) |
 | `list_chats` | The chats of a project, open or not, the latest first (30 at most, and how many more there are): name, title, first message, when each was last active, when and why it was closed. Without `project`, the ones rouseabout ran in every project; `search` keeps the ones with all its words. See [Finding a chat again](#finding-a-chat-again) |
 | `stop_session` | Stops a started project, every session in it, or with `chat` only that one of its chats; refused while its sessions work, unless `force`. A server started by hand is left running: the project is only forgotten |
@@ -94,19 +94,20 @@ The client must start it as the user who runs the service. Many clients pass the
 
 ## Finding a chat again
 
-With `launch = "chat"`, a chat that does not run is not gone. Ask the hub: "what was closed overnight?", "what chats does api have?", "bring back the one about the login bug". It looks with `list_chats` and brings back the one you pick with `start_session` and `resume_chat`, with its conversation. It names each chat's state:
+With `launch = "chat"`, a chat that does not run is not gone. Ask the hub: "what was closed overnight?", "what chats does api have?", "bring back the one about the login bug". It looks with `list_chats` and brings back the ones you pick with `start_session` and `resume_chats`, with their conversations. In a terminal: `rouseabout chats api`, `rouseabout open api --resume CHAT`. It names each chat's state:
 
 | State | What it is | How it comes back |
 | --- | --- | --- |
 | `open` | It runs, or starts again by itself (after a failure, a restart, a reboot) | It is in the app's session list |
-| `paused` | Its project closed: idle, to make room, no longer eligible | All of them when the project is started ("start api"), or only the one you pick (`resume_chat`) |
-| `closed` | It was stopped, or its project was; it was left with `/exit`, or for another conversation with `/clear`; or rouseabout never ran it (a terminal, an editor, a `claude remote-control` server) | `resume_chat`, one at a time, next to the ones that are open |
-| `in_use` | Another Claude Code has it open: two would write in one conversation | Close it there first |
+| `paused` | Its project closed: idle, to make room, no longer eligible | All of them when the project is started ("start api"), or only the ones you pick (`resume_chats`) |
+| `closed` | It was stopped, or its project was; it was left with `/exit`, or for another conversation with `/clear`; or rouseabout never ran it (a terminal, an editor, a `claude remote-control` server) | `resume_chats`, one or several at once, next to the ones that are open |
+| `in_use` | Another Claude Code has it open: two would write in one conversation | Close it there first. A paused chat in this state waits when its project starts, and starts once it is closed there |
 
-- A project that is not started starts with the chat you pick alone; the others it had are then `closed`, and can be picked too.
-- A chat comes back under its name (its title, when rouseabout never ran it), with a number if another one has it, or under the `chat_name` you give. To rename one that is open: stop it, then bring it back under the new name.
-- `resume_chat` is the chat's `id`, the start of it, or its name or title when only one chat has it. Only a chat of that project that `list_chats` finds comes back.
-- rouseabout keeps the last 200 closed chats of each project. The conversations are Claude Code's: it deletes the ones not used for `cleanupPeriodDays` (30 days by default, in your `~/.claude/settings.json`), and what it deleted cannot come back. A chat nobody wrote in is not kept. One that worked in a git worktree needs that folder.
+- A project that is not started starts with the chats you pick alone; the others it had are then `closed`, and can be picked later.
+- A chat comes back under its name (its title, when rouseabout never ran it), with a number if another one has it, or under the `chat_name` you give (for one chat at a time). To rename one that is open: stop it, then bring it back under the new name.
+- `resume_chats` takes `id`s, the start of one, or a name or title when only one chat has it. Only a chat of that project that `list_chats` finds comes back.
+- rouseabout keeps the last 200 closed chats of each project. The conversations are Claude Code's: it deletes the ones not used for `cleanupPeriodDays` (30 days by default, in your `~/.claude/settings.json`), and what it deleted cannot come back. A chat nobody wrote in is not kept once it is closed (`empty` until then). One that worked in a git worktree needs that folder. A conversation belongs to the folder it began in: one that began in a subfolder of the project is not listed, and those of a project that was moved or renamed stay with the old folder (`claude --resume` there finds them once the folder is back).
+- `list_chats` gives 30 chats, the latest first, and says how many more there are: `skip` shows the next ones, `search` and `state` narrow it down.
 
 ## Several sessions in one project
 

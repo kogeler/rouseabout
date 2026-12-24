@@ -931,10 +931,10 @@ class Supervisor:
 
     def _pause_chats(self, path: Path, why: str) -> None:
         """Record why the chats of a project that was closed (its host is gone) are not there."""
-        chats.pause(chats_file(self.cfg.paths, path), why, self.wall(), self.cfg.paths.transcripts_root)
+        chats.pause(chats_file(self.cfg.paths, path), path, why, self.wall(), self.cfg.paths.transcripts_root)
 
     def _forget_chats(self, path: Path, why: str = "stopped on request, with its project") -> None:
-        chats.forget(chats_file(self.cfg.paths, path), why, self.wall(), self.cfg.paths.transcripts_root)
+        chats.forget(chats_file(self.cfg.paths, path), path, why, self.wall(), self.cfg.paths.transcripts_root)
 
     def _idle_or_none(self, child: Child, marks: dict[int, tuple[str, int]]) -> float | None:
         """idle_for, with servers not running (waiting to retry) counted as idle forever."""
@@ -944,7 +944,7 @@ class Supervisor:
 
     def open_path(self, path: Path, candidates: list | None = None, mode: str | None = None,
                   tool: bool = False, keep: bool | None = None, new_chat: bool = False,
-                  chat_name: str | None = None, restore: history.Restore | None = None) -> str | None:
+                  chat_name: str | None = None, restore: list[history.Restore] | None = None) -> str | None:
         """Start an eligible project (or refresh it); the reason it was refused, or None.
         `candidates`: a discovery made just now, else it is run here. `mode`: the permission mode
         asked for ("" = the one of [defaults]); None keeps the one of a started project, and gives a
@@ -952,8 +952,8 @@ class Supervisor:
         `keep`: whether it is kept open (never closed for being idle, nor to make room); None keeps
         the setting of a started project, and a new one closes once idle. `new_chat`: one more chat
         in a started project (a new one starts with one); `chat_name`: a chat with this name, the
-        first one of a new project, else one more. `restore`: the chat to bring back (see find_chat):
-        a project that is not started starts with it alone, and the others it had stay closed."""
+        first one of a new project, else one more. `restore`: the chats to bring back (see find_chats):
+        a project that is not started starts with them alone, and the others it had stay closed."""
         if candidates is None:
             try:  # never trust the request alone
                 candidates = discover(self.cfg, opened=set(self.opened))
@@ -963,14 +963,13 @@ class Supervisor:
         if candidate is None or not candidate.eligible:
             return candidate.reason if candidate else "not a project found under the roots"
         child = self.children.get(path)
-        ask = None
-        if restore is not None:
-            chat_name = restore.name
-            ask = {"add": restore.name, "resume": restore.id, "cwd": restore.cwd}
+        asks: list[dict] = []
+        if restore:
+            asks = [{"add": chat.name, "resume": chat.id, "cwd": chat.cwd} for chat in restore]
         elif chat_name is not None or (new_chat and child is not None):
-            ask = {"add": chat_name}
-        if ask:
-            reason = self._chat_refused(path, child, candidate.options, chat_name, alone=restore is not None)
+            asks = [{"add": chat_name}]
+        if asks:
+            reason = self._chat_refused(path, child, candidate.options, chat_name, len(restore or ()))
             if reason:
                 return reason
         if mode is None and child is None and tool:
@@ -995,8 +994,8 @@ class Supervisor:
         self.save_opened()
         if child is None:
             child = self.children[path] = Child(path, self.options_for(path, candidate.options), label=candidate.label)
-            if restore is not None:
-                self._forget_chats(path, "left closed: the project was started for another chat")
+            if restore:
+                self._forget_chats(path, "left closed: the project was started for other chats")
             child.next_start = self.clock()
             self.log(f"started on request (permission mode: {mode_name(child.options.permission_mode)}"
                      + ("; kept open" if path in self.kept else "") + ")", path.name)
@@ -1007,7 +1006,7 @@ class Supervisor:
             if kept is not None:
                 self.log("kept open: it does not close when idle" if kept else
                          "no longer kept open: it closes once idle", path.name)
-        if ask:
+        for ask in asks:
             self._ask_chats(child, ask)
         return None
 
@@ -1015,8 +1014,8 @@ class Supervisor:
         return history.Project(candidate.label, candidate.path, chats_file(self.cfg.paths, candidate.path),
                                candidate.path in self.children)
 
-    def find_chat(self, candidate, wanted: str, name: str | None) -> history.Restore:
-        """The chat of a project to bring back (resume_chat), among the ones it has: history.NotRestored."""
+    def find_chats(self, candidate, wanted: list[str], name: str | None) -> list[history.Restore]:
+        """The chats of a project to bring back (resume_chats), among the ones it has: history.NotRestored."""
         child = self.children.get(candidate.path)
         options = (child and child.running_options) or candidate.options
         if options.launch != "chat":
@@ -1025,23 +1024,24 @@ class Supervisor:
                                server_name(candidate.path, options))
 
     def _chat_refused(self, path: Path, child: Child | None, options: ServerOptions, name: str | None,
-                      alone: bool = False) -> str | None:
-        """Why no chat (called `name`, if given) can be added to a project, or None. `alone`: a project
-        that is not started starts with this one, not with the ones it had."""
+                      back: int = 0) -> str | None:
+        """Why no chat (called `name`, if given) can be added to a project, or None. `back`: how many are
+        brought back; a project that is not started starts with these, not with the ones it had."""
         if child is not None and child.proc is None and child.external_pid is not None:
             return f"served by a Remote Control started by hand (pid {child.external_pid}): no chat can be added"
         options = (child and child.running_options) or options
         if options.launch != "chat":
             return "it runs a server (launch = \"server\"): start more sessions in the Claude app, in its environment"
-        taken = [] if alone and child is None else [
+        taken = [] if back and child is None else [
             c["name"] for c in chats.entries(chats.load(chats_file(self.cfg.paths, path)))]
         if name is not None and name in taken and child is None:
             return (f"it has a chat called {name} already, which comes back when the project is started without a "
                     "name: leave it out")
         if name is not None and name in taken:
             return f"it has a chat called {name} already: open it in the Claude app, or give another name"
-        if len(taken) >= options.capacity:
-            return f"it has {len(taken)} chats already (capacity)"
+        if len(taken) + max(back, 1) > options.capacity:
+            return f"it has {len(taken)} chats already (capacity)" if back < 2 else (
+                f"it has {len(taken)} chats, and room for {options.capacity} (capacity): {back} more are too many")
         return None if name is None else chats.name_problem(name)
 
     def _ask_chats(self, child: Child, what: dict) -> None:
@@ -1122,11 +1122,14 @@ class Supervisor:
 
     def open_project(self, data: dict) -> None:
         mode, tool, keep = data.get("permission_mode"), data.get("tool", False), data.get("keep_open")
-        new_chat, chat_name, resume = data.get("new_chat", False), data.get("chat_name"), data.get("resume_chat")
+        new_chat, chat_name, resume = data.get("new_chat", False), data.get("chat_name"), data.get("resume_chats")
         if ((mode is not None and mode not in ("", *PERMISSION_MODES)) or not isinstance(tool, bool)
                 or (keep is not None and not isinstance(keep, bool)) or not isinstance(new_chat, bool)
-                or not isinstance(chat_name, str | None) or not isinstance(resume, str | None)):
-            self.reject(data, "malformed request: permission_mode, tool, keep_open, new_chat, chat_name or resume_chat")
+                or not isinstance(chat_name, str | None)
+                or not (resume is None or (isinstance(resume, list) and resume
+                                           and all(isinstance(r, str) for r in resume)))):
+            self.reject(data, "malformed request: permission_mode, tool, keep_open, new_chat, chat_name or "
+                              "resume_chats")
             return
         path, candidates, restore = Path(str(data.get("path"))), None, None
         if resume is not None:
@@ -1134,7 +1137,7 @@ class Supervisor:
                 candidates = discover(self.cfg, opened=set(self.opened))
                 candidate = next((c for c in candidates if c.path == path and c.eligible), None)
                 # not one: open_path says why
-                restore = candidate and self.find_chat(candidate, resume, chat_name)
+                restore = candidate and self.find_chats(candidate, resume, chat_name)
             except (DiscoveryError, history.NotRestored) as exc:
                 self.reject(data, str(exc))
                 return
@@ -1202,19 +1205,18 @@ class Supervisor:
         except activation.ResolveError as exc:
             raise mcp.ToolError(str(exc)) from None
 
-    def tool_history(self, project: str | None, search: str = "") -> dict:
-        """list_chats: the chats of one project, or the ones rouseabout ran in every project."""
+    def tool_history(self, project: str | None) -> tuple[list[history.Project], Path]:
+        """What list_chats looks at, outside the loop: one project, or every one; and the transcripts."""
         candidates = self._candidates()
         chosen = [c for c in candidates if c.eligible] if project is None else [self._candidate(project, candidates)]
-        return history.listing([self._with_chats(c) for c in chosen], self.cfg.paths.transcripts_root, search,
-                               everything=project is not None)
+        return [self._with_chats(c) for c in chosen], self.cfg.paths.transcripts_root
 
     def tool_open(self, project: str, mode: str | None = None, keep: bool | None = None,
-                  new_chat: bool = False, chat_name: str | None = None, resume: str | None = None) -> dict:
+                  new_chat: bool = False, chat_name: str | None = None, resume: list[str] | None = None) -> dict:
         candidates = self._candidates()
         candidate = self._candidate(project, candidates)
         try:
-            restore = None if resume is None else self.find_chat(candidate, resume, chat_name)
+            restore = None if resume is None else self.find_chats(candidate, resume, chat_name)
         except history.NotRestored as exc:
             raise mcp.ToolError(f"{candidate.label}: {exc}") from None
         already = candidate.state == "open" and candidate.path in self.children
@@ -1228,8 +1230,8 @@ class Supervisor:
         child = self.children[candidate.path]
         return {"project": candidate.label, "path": candidate.path, "asked": asked, "already_open": already,
                 "environment": child.environment, "keep_open": candidate.path in self.kept,
-                "added": added, "chats": len(before) + 1 if added else 0,
-                "resumed": restore.name if restore else None}
+                "added": added, "chats": len(before) + len(restore or [1]) if added else 0,
+                "resumed": [chat.name for chat in restore or ()]}
 
     def tool_mode(self, path: Path) -> str | None:
         """The permission mode of a started project's server; None when started by hand (unknown)."""

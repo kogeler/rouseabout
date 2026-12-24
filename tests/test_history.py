@@ -64,6 +64,18 @@ def test_a_conversation(root, tmp_path):
     assert transcripts.one_line("x" * 300) == "x" * 199 + "…"
 
 
+def test_a_conversation_that_begins_with_a_command(root, tmp_path):
+    def command(name, arguments=""):
+        return said(f"<command-name>{name}</command-name>\n<command-args>{arguments}</command-args>")
+    answer = {"type": "assistant", "message": {"model": "claude"}}
+    local = {"type": "assistant", "message": {"model": "<synthetic>"}}
+    assert transcripts.read(write(root, tmp_path, "s", command("/clear"), local)) is None
+    assert transcripts.read(write(root, tmp_path, "s", command("/clear"), local, command("/review", "12"),
+                                  said("Review the pull request", isMeta=True), answer)).first == "/review 12"
+    assert transcripts.read(write(root, tmp_path, "s", said("<command-name>/init</command-name>"),
+                                  answer)).first == "/init"
+
+
 def test_no_conversation(root, tmp_path, monkeypatch):
     assert transcripts.read(root / "none.jsonl") is None
     file = write(root, tmp_path, "s", {"type": "mode"})
@@ -98,6 +110,10 @@ def test_every_chat_is_listed(root, project, monkeypatch):
         write(root, path, session, said(f"message {session}", f"2026-12-0{day}T10:00:00Z"))
     write(root, tree, "tree", said("in a worktree", "2026-12-05T10:00:00Z"), cwd=path)
     write(root, tree, "gone", said("in one that is gone", "2026-12-06T10:00:00Z"))
+    outside = path.with_name("outside")  # a link among the worktrees leads to no worktree
+    outside.mkdir()
+    (tree.parent / "link").symlink_to(outside)
+    write(root, tree.parent / "link", "linked", said("elsewhere"))
     # Another project whose folder has the same name there
     write(root, path, "foreign", said("secret"), cwd=path.with_name("other"))
     write(root, path, "silent")
@@ -124,8 +140,13 @@ def test_every_chat_is_listed(root, project, monkeypatch):
     assert {c["id"]: c["state"] for c in history.of(started(project), root, False)} == {
         "one": "open", "two": "closed", "gone": "closed", "silent": "open"}
     assert [c["id"] for c in history.listing([project], root, "MESSAGE Four")["chats"]] == ["four"]
+    assert by["silent"]["empty"] is True and "empty" not in by["one"]
+    assert [c["id"] for c in history.listing([project], root, state="paused")["chats"]] == ["silent"]
     monkeypatch.setattr(history, "SHOWN", 2)
     assert history.listing([project], root)["not_shown"] == 5
+    last = history.listing([project], root, skip=5)
+    assert [c["id"] for c in last["chats"]] == ["one", "silent"] and last["not_shown"] == 0
+    assert history.listing([project], root, skip=9)["chats"] == []
 
 
 def test_which_chat_comes_back(root, project, monkeypatch):
@@ -136,7 +157,7 @@ def test_which_chat_comes_back(root, project, monkeypatch):
                    {"name": "api", "id": "bbbbbb-1"}])
 
     def restore(wanted, name=None, of=project):
-        found = history.restore(of, root, wanted, name, "api")
+        [found] = history.restore(of, root, [wanted], name, "api")
         assert found.cwd == str(project.path)
         return found.name, found.id
 
@@ -144,6 +165,13 @@ def test_which_chat_comes_back(root, project, monkeypatch):
     assert restore("login") == ("same", "aaaaaa-1") and restore("aaaaaa-2", "mine") == ("mine", "aaaaaa-2")
     assert restore("cccccc-1") == ("api", "cccccc-1")
     assert restore("bbbbbb", of=started(project)) == ("api 2", "bbbbbb-1")  # its name is taken there
+    several = history.restore(started(project), root, ["aaaaaa-1", "aaaaaa-2", "bbbbbb"], None, "api")
+    assert [c.name for c in several] == ["same", "same 2", "api 2"]
+    for wrong, why in ((["aaaaaa-1", "login"], "asked for twice"), (["aaaaaa-1", "nope"], "no chat nope")):
+        with pytest.raises(history.NotRestored, match=why):
+            history.restore(project, root, wrong, None, "api")
+    with pytest.raises(history.NotRestored, match="chat_name names one chat"):
+        history.restore(project, root, ["aaaaaa-1", "aaaaaa-2"], "mine", "api")
     for wanted, why in (("same", "several chats"), ("aaaaaa", "several chats"), ("aaa", "no chat aaa"),
                         (" ", "no chat"), ("../../etc", "no chat")):
         with pytest.raises(history.NotRestored, match=why):
@@ -165,15 +193,15 @@ def test_which_chat_comes_back(root, project, monkeypatch):
 
 # -- the record ----------------------------------------------------------------------------------
 def test_a_project_closes_and_its_chats_are_kept(root, project, monkeypatch):
-    chats.pause(project.file, "x", 1.0, root)
+    chats.pause(project.file, project.path, "x", 1.0, root)
     assert not project.file.exists()
     write(root, project.path, "one", said("hi"))
     record(project, {"name": "api", "id": "one", "connected": True}, {"name": "empty", "id": "none"}, server="s")
-    chats.pause(project.file, "idle", 5.0, root)
+    chats.pause(project.file, project.path, "idle", 5.0, root)
     data = chats.load(project.file)
     assert data["paused"] == {"at": 5.0, "why": "idle"} and data["server"] == "s"
     assert [(c["connected"], c["last_active"]) for c in data["chats"]] == [(False, 1798020000.0), (False, None)]
-    chats.forget(project.file, "stopped", 6.0, root)
+    chats.forget(project.file, project.path, "stopped", 6.0, root)
     data = chats.load(project.file)
     assert data["chats"] == [] and [(c["id"], c["closed_at"], c["why"]) for c in data["closed"]] == [
         ("one", 6.0, "stopped")]
