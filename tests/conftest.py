@@ -48,7 +48,7 @@ if sys.argv[1:2] == ["-p"]:  # the hub's tool probe: tools, less the ones its se
     deny = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))["permissions"]["deny"]
     tools = os.environ.get("FAKE_TOOLS", "Bash,Read,SendMessage,EndConversation,Ghost,mcp__other__x,"
                            "mcp__rouseabout__list_projects,mcp__rouseabout__start_session,"
-                           "mcp__rouseabout__list_sessions,mcp__rouseabout__stop_session,"
+                           "mcp__rouseabout__list_sessions,mcp__rouseabout__list_chats,mcp__rouseabout__stop_session,"
                            "mcp__rouseabout__restart_session,mcp__rouseabout__restart_hub").split(",")
     keep = os.environ.get("FAKE_UNDENIABLE", "").split(",")
     print(json.dumps({{"type": "system", "subtype": "session_state_changed"}}))

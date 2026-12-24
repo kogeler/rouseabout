@@ -4,7 +4,7 @@ The entry point for AI agents working on this repository. Read it first, then fo
 
 ## The project
 
-rouseabout keeps one Claude Code Remote Control server, the **hub**, always running for a person's Claude account, and starts the Remote Control servers of their projects when the hub (or the `open` command) asks. The hub's sessions may only use six MCP tools served by rouseabout on `127.0.0.1`. One process, `rouseabout run`, runs as a systemd user unit on Linux. Overview: [README.md](README.md); full documentation: [doc/README.md](doc/README.md).
+rouseabout keeps one Claude Code Remote Control server, the **hub**, always running for a person's Claude account, and starts the Remote Control servers of their projects when the hub (or the `open` command) asks. The hub's sessions may only use seven MCP tools served by rouseabout on `127.0.0.1`. One process, `rouseabout run`, runs as a systemd user unit on Linux. Overview: [README.md](README.md); full documentation: [doc/README.md](doc/README.md).
 
 ## Layout
 
@@ -12,6 +12,7 @@ rouseabout keeps one Claude Code Remote Control server, the **hub**, always runn
 | --- | --- |
 | `src/rouseabout/supervisor.py` | The loop: servers' lifecycle, requests, idle and update checks, process tracking, the MCP tools' implementation, the state file |
 | `src/rouseabout/chats.py` | The host of a project's chats (`launch = "chat"`): `claude --remote-control` processes in pseudo-terminals, their file |
+| `src/rouseabout/history.py`, `transcripts.py` | Finding a project's chats again (`list_chats`, `resume_chat`): the ones the host recorded and the ones in Claude Code's transcripts |
 | `src/rouseabout/hub.py` | The hub: its folder, settings, tool probe and hardening, login check, enabling Remote Control, the `HubTools` MCP adapter |
 | `src/rouseabout/mcp.py` | The MCP server: streamable HTTP for the hub (JSON responses, token, Host/Origin checks), stdio for `rouseabout mcp` |
 | `src/rouseabout/client.py` | The supervisor's clients (the CLI, `rouseabout mcp`): state file, requests, the hub's tools over stdio (`LocalTools`) |

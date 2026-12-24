@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0
+
+No chat is lost any more: the hub finds the ones that were closed, and brings back the one you want.
+
+- `list_chats`, a seventh MCP tool (the hub's, and `rouseabout mcp`'s): the chats of a project, open or not, each with its name, title, first message, when it was last active, and when and why it was closed. Also the conversations of the project that rouseabout never ran (a terminal, an editor, a version before), from what Claude Code keeps on disk. Without a project, the chats rouseabout ran in all of them ("what was closed overnight?"); `search` looks for words.
+- `resume_chat`, a new argument of `start_session`: brings back the chat you pick, with its conversation, whether it was closed for being idle, stopped, left with `/exit` or `/clear`, or never run by rouseabout. `chat_name` gives it another name. A project that is not started starts with that chat alone; without `resume_chat` it brings back all the chats it was closed with, as before.
+- Stopping a chat or its project no longer forgets it: rouseabout records the last 200 chats that are over of each project (project, name, session id, last activity, when and why). One that another Claude Code has open is not brought back a second time.
+- The hub's instructions tell it to look there before it says that it does not know a chat.
+
 ## 0.17.0
 
 Projects run as ordinary Claude Code chats by default, so that their agents can read any GitHub repository your own `gh` can.

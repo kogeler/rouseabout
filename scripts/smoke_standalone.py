@@ -39,7 +39,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 # The MCP tools, in the order the hub and `rouseabout mcp` list them.
-TOOLS = ("list_projects", "start_session", "list_sessions", "stop_session", "restart_session", "restart_hub")
+TOOLS = ("list_projects", "start_session", "list_sessions", "list_chats", "stop_session", "restart_session",
+         "restart_hub")
 FAKE_CLAUDE = """#!/bin/sh
 LOG={log}
 case "$1" in
@@ -64,7 +65,7 @@ case "$1" in
         exec sleep 300 ;;
     -p) printf '%s' '{{"type": "system", "subtype": "init", "tools": ["Read", "EndConversation", '
         printf '%s' '"mcp__rouseabout__list_projects", "mcp__rouseabout__start_session", '
-        printf '%s' '"mcp__rouseabout__list_sessions", "mcp__rouseabout__stop_session", '
+        printf '%s' '"mcp__rouseabout__list_sessions", "mcp__rouseabout__list_chats", "mcp__rouseabout__stop_session", '
         printf '%s' '"mcp__rouseabout__restart_session", '
         printf '%s\\n' '"mcp__rouseabout__restart_hub"]}}'
         exec sleep 300 ;;

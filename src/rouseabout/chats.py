@@ -7,7 +7,8 @@ starts one host per project (`rouseabout _chats`, this module), which stands whe
 remote-control` server stands otherwise: it leads the process session, and its chats are its direct
 children, each in a pseudo-terminal that nobody types in. The chats are recorded in a file, so that
 they come back, as the same chats in the app, when the host starts again, after a reboot too: a chat
-ends only when it is asked to. The supervisor asks for one more, or to close one, with a file in a
+ends only when it is asked to. The ones that are over stay recorded there, so that they can be found
+and brought back (see history). The supervisor asks for one more, or to close one, with a file in a
 folder next to that one.
 """
 
@@ -29,18 +30,19 @@ import sys
 import termios
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rouseabout import procscan
+from rouseabout import procscan, transcripts
 from rouseabout.config import CONFIG_DIR_VAR, private_dir, write_private
-from rouseabout.discovery import encode_project_path
 
 COMMAND = "_chats"  # the hidden command that runs a host
 SERVER_VAR = "ROUSEABOUT_SERVER"  # the id of the host's start (see supervisor)
 CHAT_VAR = "ROUSEABOUT_CHAT"  # the id of a chat's start: marks what it runs, stopped once it is over
 NAME_MAX = 80
+CLOSED_KEPT = 200  # chats that are over kept in the file of a project, the latest ones
 CONNECT_TIMEOUT = 60.0  # seconds a chat gets to connect: a question on its screen has nobody to answer it
 HEALTHY_AFTER = 600.0  # seconds a chat must have run for its failures to be forgotten
 RETRY_BASE, RETRY_MAX = 5.0, 300.0  # delay before a chat that failed next to others starts again
@@ -56,7 +58,9 @@ _CONNECTED = re.compile(r"remote-control\s+is\s+active|/rc\s+active")
 
 
 def load(file: Path) -> dict[str, Any]:
-    """The host's file: {"server": the id of the start that wrote it, "chats": [...]}; {} when there is none."""
+    """The host's file: {"project": its folder, "server": the id of the start that wrote it, "chats": [...],
+    "closed": the chats that are over, "paused": when and why the project was closed, if it is}; {} when
+    there is none."""
     try:
         data = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -64,9 +68,9 @@ def load(file: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def entries(data: dict[str, Any]) -> list[dict[str, Any]]:
-    """The well-formed chats of a host's file."""
-    chats = data.get("chats")
+def entries(data: dict[str, Any], key: str = "chats") -> list[dict[str, Any]]:
+    """The well-formed chats of a host's file (`key`: "closed" for the ones that are over)."""
+    chats = data.get(key)
     return [c for c in chats if isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("name", "id", "cwd"))
             ] if isinstance(chats, list) else []
 
@@ -101,7 +105,8 @@ def asks(file: Path) -> Path:
 
 
 def ask(file: Path, what: dict[str, Any]) -> None:
-    """{"add": a name, or None for the next free one} or {"close": a name}."""
+    """{"add": a name, or None for the next free one}, with "resume" and "cwd" (a session's id and its
+    folder) for a chat brought back, or {"close": a name}."""
     private_dir(file.parent, create=True)
     private_dir(asks(file), create=True)
     write_private(asks(file) / f"{time.time_ns():020}-{secrets.token_hex(4)}.json", json.dumps(what))
@@ -112,11 +117,49 @@ def over(file: Path, server_id: str) -> bool:
     return running(file, server_id) == [] and not any(asks(file).glob("*.json"))
 
 
-def forget(file: Path) -> None:
-    """The chats are over: the next start begins a new one."""
+def closing(chat: dict[str, Any], why: str, now: float, root: Path) -> dict[str, Any] | None:
+    """The record of a chat that is over ({name, id, cwd, last_active, closed_at, why}); None when nobody
+    wrote in it. `root`: Claude Code's transcripts."""
+    found = transcripts.read(transcripts.transcript(root, chat["cwd"], chat["id"]))
+    return None if found is None else {"name": chat["name"], "id": chat["id"], "cwd": chat["cwd"],
+                                       "last_active": found.last_active, "closed_at": now, "why": why}
+
+
+def with_closed(closed: list[dict[str, Any]], more: Iterable[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """The chats that are over, and `more` of them, each conversation once."""
+    new = [c for c in more if c is not None]
+    ids = {c["id"] for c in new}
+    return [*(c for c in closed if c["id"] not in ids), *new][-CLOSED_KEPT:]
+
+
+def pause(file: Path, why: str, now: float, root: Path) -> None:
+    """The project was closed, but not its chats: they come back when it starts. Its host does not run."""
+    data = load(file)
+    if not entries(data):
+        return
+    for chat in entries(data):
+        found = transcripts.read(transcripts.transcript(root, chat["cwd"], chat["id"]))
+        chat.update(connected=False, working=None, last_active=found.last_active if found else None)
+    write_private(file, json.dumps({**data, "paused": {"at": now, "why": why}}, indent=2), durable=True)
+
+
+def forget(file: Path, why: str, now: float, root: Path) -> None:
+    """The chats are over: the next start begins a new one. Its host does not run."""
     for old in asks(file).glob("*.json"):
         old.unlink(missing_ok=True)
-    file.unlink(missing_ok=True)
+    data = load(file)
+    closed = with_closed(entries(data, "closed"), (closing(c, why, now, root) for c in entries(data)))
+    if closed:
+        write_private(file, json.dumps({"project": data.get("project"), "chats": [], "closed": closed}, indent=2),
+                      durable=True)
+    else:
+        file.unlink(missing_ok=True)
+
+
+def free_name(name: str, taken: set[str]) -> str:
+    """`name`, with a number when a chat has it."""
+    names = (name if n == 1 else f"{name} {n}" for n in range(1, len(taken) + 2))
+    return next(n for n in names if n not in taken)
 
 
 @dataclass
@@ -138,21 +181,16 @@ class Chat:
     born: str = field(default="", repr=False)  # its process's start time, as /proc has it
 
 
-def _born(pid: int) -> str:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
-        return ""
-
-
 class Host:
     def __init__(self, file: Path, name: str, capacity: int, worktree: bool, command: list[str], folder: Path,
-                 env: dict[str, str], log=print, clock=time.monotonic):
+                 env: dict[str, str], log=print, clock=time.monotonic, wall=time.time):
         self.file, self.name, self.capacity, self.worktree = file, name, capacity, worktree
-        self.command, self.folder, self.log, self.clock = command, folder, log, clock
+        self.command, self.folder, self.log, self.clock, self.wall = command, folder, log, clock, wall
         self.env = {"TERM": "xterm-256color", **env}
         self.config_dir = Path(env.get(CONFIG_DIR_VAR) or Path(env["HOME"]) / ".claude")
+        self.transcripts = self.config_dir / "projects"
         self.chats: list[Chat] = []
+        self.closed: list[dict[str, Any]] = []  # the chats that are over
         self.leftovers: dict[str, float] = {}  # marks of chats that are over -> when what they left is killed
         self.stopping: float | None = None  # since when
         self.saved = ""
@@ -168,36 +206,51 @@ class Host:
                      "lists the conversations")
         self.chats = [Chat(c["name"], c["id"], Path(c["cwd"]), c.get("worktree") is True)
                       for c in entries(data)]  # all of them: a lowered capacity ends none
+        self.closed = entries(data, "closed")
         self.obey()
         if not self.chats:
             self.add(None)
 
     def save(self) -> None:
-        text = json.dumps({"server": self.env.get(SERVER_VAR, ""), "chats": [
+        text = json.dumps({"project": str(self.folder), "server": self.env.get(SERVER_VAR, ""), "chats": [
             {"name": c.name, "id": c.id, "cwd": str(c.cwd), "worktree": c.worktree, "connected": c.connected,
              "working": c.working if c.proc is not None else None}
-            for c in self.chats if c.closing is None]}, indent=2)  # one being closed never comes back
+            for c in self.chats if c.closing is None],  # one being closed does not come back by itself
+            "closed": self.closed}, indent=2)
         if text != self.saved:
             private_dir(self.file.parent, create=True)
             write_private(self.file, text, durable=True)
             self.saved = text
 
-    def add(self, name: str | None) -> None:
-        """One more chat, called `name`, else like the project (with a number, from the second one on)."""
-        taken = {c.name for c in self.chats if c.closing is None}
-        if len(taken) >= self.capacity or name in taken:  # the supervisor checked: asked for twice
-            self.log(f"no chat {name or self.name} added: " + ("it exists" if name in taken else "capacity reached"))
+    def over(self, chat: Chat, why: str) -> None:
+        """Record that its conversation is over here."""
+        self.closed = with_closed(self.closed, [closing({"name": chat.name, "id": chat.id, "cwd": str(chat.cwd)}, why,
+                                                        self.wall(), self.transcripts)])
+
+    def add(self, name: str | None, resume: str | None = None, cwd: str = "") -> None:
+        """One more chat, called `name`, else like the project (with a number, from the second one on);
+        `resume`: the session it goes on with, in the folder `cwd`."""
+        here = [c for c in self.chats if c.closing is None]
+        taken = {c.name for c in here}
+        if len(taken) >= self.capacity or name in taken or resume in {c.id for c in here}:
+            # the supervisor checked: asked for twice
+            self.log(f"no chat {name or self.name} added: " + ("capacity reached" if name not in taken and
+                                                               len(taken) >= self.capacity else "it exists"))
             return
-        names = (self.name if n == 1 else f"{self.name} {n}" for n in range(1, len(taken) + 2))
+        name = name or free_name(self.name, taken)
+        if resume is not None:
+            self.closed = [c for c in self.closed if c["id"] != resume]
+            self.chats.append(Chat(name, resume, Path(cwd)))
+            return
         # The first one works in the project's folder, like a server's first session
-        self.chats.append(Chat(name or next(n for n in names if n not in taken), str(uuid.uuid4()), self.folder,
-                               self.worktree and bool(self.chats)))
+        self.chats.append(Chat(name, str(uuid.uuid4()), self.folder, self.worktree and bool(self.chats)))
 
     def close(self, name: str) -> None:
-        for chat in [c for c in self.chats if c.name == name]:
+        for chat in [c for c in self.chats if c.name == name and c.closing is None]:
+            self.over(chat, "stopped on request")
             if chat.proc is None:  # waiting to start again
                 self.chats.remove(chat)
-            elif chat.closing is None:
+            else:
                 chat.closing = self.clock()
                 chat.proc.terminate()
 
@@ -207,7 +260,7 @@ class Host:
             what = load(file)
             file.unlink(missing_ok=True)
             if "add" in what:
-                self.add(what["add"])
+                self.add(what["add"], what.get("resume"), what.get("cwd", ""))
             elif "close" in what:
                 self.close(what["close"])
 
@@ -216,9 +269,9 @@ class Host:
         if not chat.cwd.is_dir():  # its worktree was removed, and its conversation belongs there
             self.log(f"chat {chat.name}: its folder {chat.cwd} is gone, and its conversation ({chat.id}) with it: "
                      "it begins a new one in the project's folder")
+            self.over(chat, "its folder is gone")
             chat.cwd, chat.id = self.folder, str(uuid.uuid4())
-        transcript = self.config_dir / "projects" / encode_project_path(str(chat.cwd)) / f"{chat.id}.jsonl"
-        known = transcript.exists()
+        known = transcripts.transcript(self.transcripts, chat.cwd, chat.id).exists()
         cmd = [self.command[0], f"--remote-control={chat.name}", *(["--resume"] if known else ["--session-id"]),
                chat.id, *(["--worktree"] if chat.worktree and not known else []), *self.command[1:]]
         chat.connected, chat.working, chat.screen, chat.started = False, None, "", self.clock()
@@ -237,7 +290,7 @@ class Host:
         finally:
             os.close(theirs)
         os.set_blocking(ours, False)
-        chat.terminal, chat.born = ours, _born(chat.proc.pid)
+        chat.terminal, chat.born = ours, transcripts.started_at(chat.proc.pid)
         self.log(f"chat {chat.name}: " + ("started again" if known else "started"))
 
     def read(self, chat: Chat) -> None:
@@ -257,6 +310,9 @@ class Host:
         """Follow the chat: whether it is connected, its session (/clear starts another), its folder."""
         record = self._record(chat)
         if isinstance(record.get("sessionId"), str) and isinstance(record.get("cwd"), str):
+            if record["sessionId"] != chat.id:
+                self.over(chat, "its chat went on with another conversation (/clear)")
+                self.closed = [c for c in self.closed if c["id"] != record["sessionId"]]
             chat.id, chat.cwd = record["sessionId"], Path(record["cwd"])
         chat.working = record["status"] != "idle" if isinstance(record.get("status"), str) else None
         if chat.connected:
@@ -285,6 +341,8 @@ class Host:
         self.sweep(chat.mark, signal.SIGTERM)
         # Closed on request, or /exit: Claude Code exits with 143 after SIGTERM, 129 after SIGHUP (2.1.355)
         if chat.closing is not None or (code == 0 and chat.connected):
+            if chat.closing is None:
+                self.over(chat, "left with /exit")
             self.chats.remove(chat)
             self.log(f"chat {chat.name}: closed")
             return

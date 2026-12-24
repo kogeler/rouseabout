@@ -63,6 +63,7 @@ Open the Claude app (or Claude desktop, or claude.ai/code): the chat **hub** is 
 - "start work/api" (`start_session`): a few seconds later its chat is in the app's session list; open it and write there
 - "one more chat in work/api, called login bug" (`start_session` with `chat_name`; without a name, `new_chat`) ([Several sessions in one project](hub.md#several-sessions-in-one-project))
 - "what is running?" (`list_sessions`)
+- "what was closed overnight?", "bring back the chat about the login bug" (`list_chats`, then `start_session` with `resume_chat`): no need to remember its name ([Finding a chat again](hub.md#finding-a-chat-again))
 - "keep work/api open" (`start_session` with `keep_open`): it no longer closes by itself
 - "stop work/api" (`stop_session`)
 - "restart yourself" (`restart_hub`), after you changed its settings; "restart rouseabout" (`restart_hub` with `service`), after you updated it

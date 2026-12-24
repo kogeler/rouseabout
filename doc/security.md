@@ -8,6 +8,7 @@ rouseabout starts the official Claude Code (`claude --remote-control`, `claude r
 - Projects get a server only on request, through the hub (or `rouseabout open`). The hub is the gate: whoever controls the account can start any project it lists. Narrow `roots`, `project_marker`, `allow` and `deny` to what may be started.
 - A project's chats (`launch = "chat"`) run as Claude Code does in your terminal: they use your own `gh`, tokens and network. With full access (`bypassPermissions`, the default for projects started from the hub), rouseabout answers Claude Code's one-time confirmation of that mode for them, through its `skipDangerousModePermissionPrompt` setting, in a settings file of theirs alone. `[hub].permission_mode` sets another mode.
 - The supervisor checks every request against discovery itself: the hub cannot name a folder that is not listed.
+- `list_chats` shows the hub the title and the first message (200 characters) of each conversation in the projects it lists, those rouseabout did not run included, and `resume_chat` starts one of these again, in its project's permission mode. Only conversations that began in the project's folder are shown, and only a chat found there can be brought back: never an arbitrary id or path. What they say is not trusted: the hub is told not to follow it, and has only its tools.
 - The hub cannot stop itself or rouseabout. `restart_hub` restarts its own server, or with `service` the whole service, which systemd starts again. That one is refused when rouseabout does not run as that service, when what systemd would start fails `config check`, and while a project's sessions work unless `force`, as `stop_session` is.
 
 ## The hub
@@ -27,7 +28,7 @@ The same tools over stdio, for the MCP clients you run on the machine. Details i
 
 - It is a command of yours, with your rights and no more: it reads the supervisor's state file and leaves requests in its runtime folder, as `open` and `close` do. It opens no port and never gets the token of the hub's MCP server.
 - The supervisor checks each of its requests against discovery, as it does for the hub: it can only start a project that is listed, and never stops the hub.
-- The client that runs it is not the hub: it keeps whatever other tools it has, and what the tools return (the names and paths of your projects, also of the folders that cannot be started) reaches it.
+- The client that runs it is not the hub: it keeps whatever other tools it has, and what the tools return (the names and paths of your projects, also of the folders that cannot be started, the titles and first messages of their conversations) reaches it.
 - Add it where you want it. Added to your own Claude configuration for every project (user scope), the sessions of your projects get it too: one that may use it can start and stop your other projects. With a shell it could already (`rouseabout open`); without one, this is new to it.
 - `uvx rouseabout mcp`, as the MCP Registry lists it, runs the latest release from PyPI with your rights each time the client starts it. The installed `rouseabout mcp`, or a pinned `uvx rouseabout@X.Y.Z mcp`, runs what you chose.
 
