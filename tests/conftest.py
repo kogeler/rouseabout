@@ -34,17 +34,35 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 time.sleep(60)
 """
 
+# The login file of Claude Code once its refresh token was refused.
+LOGIN_GONE = json.dumps({"claudeAiOauth": {"accessToken": "", "refreshToken": "", "expiresAt": 0}})
+
 FAKE_CLAUDE = """#!{python}
 import json, os, signal, sys, time
 if sys.argv[1:] == ["--version"]:  # the file's name stands for the version
     print(os.path.basename(os.path.realpath(sys.argv[0])) + " (Claude Code)")
     sys.exit(0)
 if sys.argv[1:3] == ["auth", "status"]:
-    print(json.dumps({{"loggedIn": os.environ.get("FAKE_LOGIN", "yes") == "yes"}}))
+    login = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), ".credentials.json")
+    gone = os.path.exists(login) and not json.load(open(login))["claudeAiOauth"]["refreshToken"]
+    if os.environ.get("FAKE_LOGIN") == "refused":  # it cannot renew it: it says yes, and removes the login
+        open(login, "w").write({gone!r})
+    print(json.dumps({{"loggedIn": os.environ.get("FAKE_LOGIN", "yes") != "no" and not gone}}))
     sys.exit(0)
 if sys.argv[1:2] == ["-p"]:  # the hub's tool probe: tools, less the ones its settings deny
     if os.environ.get("FAKE_PROBE") == "silent":
         time.sleep(60)
+    login = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".credentials.json")
+    if os.environ.get("FAKE_PROBE") == "renews":  # SIGTERM comes while it renews its login: it saves it first
+        def renewed(*_):
+            time.sleep(0.3)
+            open(login, "w").write("renewed")
+            sys.exit(143)
+        signal.signal(signal.SIGTERM, renewed)
+    if os.environ.get("FAKE_PROBE") == "refused":
+        open(login, "w").write({gone!r})
+    if os.environ.get("FAKE_PROBE") == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     deny = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))["permissions"]["deny"]
     tools = os.environ.get("FAKE_TOOLS", "Bash,Read,SendMessage,EndConversation,Ghost,mcp__other__x,"
                            "mcp__rouseabout__list_projects,mcp__rouseabout__start_session,"
@@ -68,8 +86,10 @@ if sys.argv[1:] and sys.argv[1].startswith("--remote-control="):  # one chat (la
     if how == "fail":
         print("\\x1b[1mWorkspace\\x1b[0m not trusted\\n\\n", flush=True)
         sys.exit(1)
-    if how == "ask":
-        print("Yes, I accept?", flush=True)
+    if how.endswith("ask"):
+        if how == "stubborn-ask":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print(os.environ.get("FAKE_SCREEN", "Yes, I accept?"), flush=True)
     else:
         print("x" * 200000, flush=True)  # more than a terminal holds: someone must read it
         flag = "--resume" if "--resume" in sys.argv else "--session-id"
@@ -225,7 +245,7 @@ def load(env, config_file):
 def fake_claude(tmp_path, monkeypatch):
     script = tmp_path / "bin" / "claude"
     script.parent.mkdir()
-    script.write_text(FAKE_CLAUDE.format(python=sys.executable, session=repr(FAKE_SESSION)))
+    script.write_text(FAKE_CLAUDE.format(python=sys.executable, session=repr(FAKE_SESSION), gone=LOGIN_GONE))
     script.chmod(0o755)
     log = tmp_path / "fake.log"
     monkeypatch.setenv("FAKE_LOG", str(log))

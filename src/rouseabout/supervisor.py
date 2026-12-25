@@ -76,6 +76,7 @@ NOT_IN_UNIT = ("rouseabout does not run as its systemd service here, so nothing 
 REQUEST_MAX_AGE = 300.0  # seconds after which a request nobody handled is dropped (its command gave up)
 CALL_TIMEOUT = 60.0  # seconds an MCP tool waits for the supervisor's loop, at least
 MEMORY_RETRY = 10.0  # seconds between two checks of the free memory a server waits for
+MOUNT_RETRY = 5.0  # the same, for the disk of memory_mount
 # Never passed on to what the supervisor starts (servers, claude's other commands, on_failure):
 # the hub's MCP access, which its server and its tool probes alone get back, and systemd's
 # notification socket (the unit accepts notifications from any of its processes).
@@ -291,6 +292,7 @@ class Child:
     last_error_at: float | None = None
     external_pid: int | None = None
     memory_wait: bool = False
+    mount_wait: bool = False
     claude: locate.Claude | None = None  # the Claude Code it runs
     outdated: bool = False
     login_failed: bool = False
@@ -446,6 +448,17 @@ class Supervisor:
                 child.next_start = self.clock() + MEMORY_RETRY
                 return
         child.memory_wait = False
+        mount = child.options.memory_mount  # "" for the hub, which has no memory folder: it never waits
+        if mount and not procscan.mounted(Path(mount), self.proc_root):
+            # Creating the memory folder now would put it under the mount point, and keep the disk from mounting
+            child.status = f"waiting for {mount} to be mounted"
+            if not child.mount_wait:
+                self.log(child.status, child.name, "warning")
+            child.mount_wait = True
+            child.last_error, child.last_error_at = child.status, self.wall()  # what start_session answers
+            child.next_start = self.clock() + MOUNT_RETRY
+            return
+        child.mount_wait = False
         claude = self.find_claude()
         if claude is None:  # nothing to retry quickly: the person has to install or point to it
             child.last_error, child.last_error_at = self.claude_error, self.wall()
@@ -548,6 +561,8 @@ class Supervisor:
                      child.name, "warning")
         logged_in = hub.logged_in(claude, paths.hub_config_dir, self.plain_env(), self.run_cmd)
         self.heartbeat()
+        if hub.login_removed(paths.hub_config_dir):
+            return self._login_removed(child)
         if logged_in is False:
             return self._hub_failed(child, hub.LOGIN_NEEDED, needs="login")
         if child.options.launch == "chat" and not hub.remote_enabled(paths.hub_config_dir):
@@ -558,6 +573,8 @@ class Supervisor:
             return self._hub_failed(child, f"hub not started: {exc}")
         finally:
             self.heartbeat()
+        if hub.login_removed(paths.hub_config_dir):  # a probe may be the one that had to renew it
+            return self._login_removed(child)
         missing = [tool for tool in hub.mcp_tools() if tool not in tools]
         if missing:  # a hub without them could do nothing
             return self._hub_failed(child, f"hub not started: its sessions would not get rouseabout's tools "
@@ -580,6 +597,17 @@ class Supervisor:
         self.log(error, child.name, "error")
         self._schedule_retry(child, 0.0, None, needs=needs)
         return False
+
+    def _login_removed(self, child: Child) -> bool:
+        self.log(hub.LOGIN_REFUSED, child.name, "error")
+        return self._hub_failed(child, hub.LOGIN_NEEDED, needs="login")
+
+    def check_hub_login(self) -> None:
+        """Stop a hub whose login is gone: nobody could use it, and `login` needs its files."""
+        child = self.hub_child
+        if child is not None and child.proc is not None and hub.login_removed(self.cfg.paths.hub_config_dir):
+            self.stop_children([child])
+            self._login_removed(child)
 
     def release_hub(self) -> None:
         """Let `login` write the hub's files again: the hub is not running."""
@@ -1560,6 +1588,7 @@ class Supervisor:
             self.sync()
             self.stop_strays()
         self.check_updates()
+        self.check_hub_login()
         self.close_idle()
         self.launch_due()
         self.write_state()

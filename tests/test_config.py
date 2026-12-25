@@ -153,6 +153,7 @@ extra_args = ["--verbose"]
 env = { B = "2", A = "1" }
 create_session = false
 memory_dir = "~/memory/{parent}-{name}"
+memory_mount = "~/memory"
 
 [hub]
 port = 4567
@@ -182,6 +183,7 @@ log_format = "json"
     assert cfg.defaults.env == (("A", "1"), ("B", "2")) and cfg.defaults.extra_args == ("--verbose",)
     assert cfg.defaults.create_session is False and cfg.defaults.spawn == "worktree"
     assert cfg.defaults.memory_dir == str(home / "memory" / "{parent}-{name}")
+    assert cfg.defaults.memory_mount == str(home / "memory") and load("").defaults.memory_mount == ""
     assert load("").defaults.memory_dir == ""  # Claude Code's own place
     s = cfg.supervisor
     assert (s.backoff_base, s.backoff_max, s.healthy_after, s.stop_timeout) == (1, 60, 300, 3)
@@ -256,6 +258,9 @@ log_format = "json"
     ("[defaults]\nmemory_dir = \"{name}\"", "defaults.memory_dir: path '{name}' must be absolute or start with ~/"),
     ("[defaults]\nmemory_dir = \"~/m/{nope}\"", "defaults.memory_dir: invalid template"),
     ("[defaults]\nmemory_dir = 1", "defaults.memory_dir: must be a string"),
+    ("[defaults]\nmemory_mount = \"m\"", "defaults.memory_mount: path 'm' must be absolute or start with ~/"),
+    ("[defaults]\nmemory_mount = \"/m\"", "defaults.memory_mount: must be the folder where the disk"),
+    ("[defaults]\nmemory_dir = \"/n/{name}\"\nmemory_mount = \"/m\"", "defaults.memory_mount: must be the folder"),
     # What the supervisor alone hands out: its marks, the hub's MCP access, systemd's socket.
     ("[defaults]\nenv = { ROUSEABOUT_MCP_TOKEN = \"x\", NOTIFY_SOCKET = \"/run/n\" }",
      "defaults.env: reserved for rouseabout and systemd: NOTIFY_SOCKET, ROUSEABOUT_MCP_TOKEN"),

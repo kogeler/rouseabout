@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -209,6 +210,18 @@ def memory_of(pid: int, proc_root: Path = Path("/proc"), also=()) -> int | None:
         todo.extend(child for child, parent in parents.items() if parent == current)
     sizes = [size for size in (_process_memory(proc_root / str(p)) for p in sorted(family)) if size is not None]
     return sum(sizes) * 1024 if sizes else None
+
+
+def mounted(path: Path, proc_root: Path = Path("/proc")) -> bool:
+    """Whether something is mounted at `path`, as the kernel's table says: the path itself is not touched
+    (a network disk that hangs would hang the caller)."""
+    target = os.path.join(os.path.realpath(path.parent), path.name)
+    try:
+        table = (proc_root / "self" / "mountinfo").read_text(errors="surrogateescape")
+    except OSError:
+        return False
+    points = (line.split()[4] for line in table.splitlines())
+    return any(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), point) == target for point in points)
 
 
 def mem_available(proc_root: Path = Path("/proc")) -> int | None:

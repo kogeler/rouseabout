@@ -51,10 +51,18 @@ FORWARD_AFTER = 2.0  # seconds after which SIGTERM is passed on to chats that di
 POLL = 0.5
 SCREEN = (50, 160)  # rows, columns
 SCREEN_KEPT = 8000  # characters of a chat's output kept until it is connected
-SCREEN_LINES = 6  # lines of it logged when it could not connect
+SCREEN_LINES, LINE_KEPT = 6, 200  # lines of it logged when a new chat could not connect, characters of each
 _ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]|\x1b\([A-Z0-9]|\r")
 # How Claude Code's screen says it is connected, for a version that does not record it (see _record).
 _CONNECTED = re.compile(r"remote-control\s+is\s+active|/rc\s+active")
+
+# What keeps a chat from connecting, as Claude Code's own screen words it (2.1.355), and what is logged then,
+# worded so that the supervisor knows it (its LOGIN_RE, REMOTE_RE).
+_REASONS = (
+    (re.compile(r"(?:not logged in|login expired)\s*·", re.IGNORECASE), "it is not logged in to Claude"),
+    (re.compile(r"Enable\s+Remote\s+Control\?"), 'it asks "Enable Remote Control?"'),
+    (re.compile(r"trust\s+this\s+folder", re.IGNORECASE), "it asks whether to trust its folder"),
+)
 
 
 def load(file: Path) -> dict[str, Any]:
@@ -175,6 +183,8 @@ class Chat:
     connected: bool = False
     working: bool | None = None  # as Claude Code records it; None when it does not
     closing: float | None = None  # since when it is being closed
+    given_up: float | None = None  # since when it is being stopped, for not connecting
+    resumed: bool = False  # its screen shows a conversation
     mark: str = ""  # CHAT_VAR of its current start
     screen: str = ""
     failures: int = 0
@@ -283,6 +293,7 @@ class Host:
         cmd = [self.command[0], f"--remote-control={chat.name}", *(["--resume"] if known else ["--session-id"]),
                chat.id, *(["--worktree"] if chat.worktree and not known else []), *self.command[1:]]
         chat.connected, chat.working, chat.screen, chat.started = False, None, "", self.clock()
+        chat.given_up, chat.resumed = None, known
         chat.mark = secrets.token_hex(8)
         ours, theirs = pty.openpty()
         try:
@@ -323,15 +334,28 @@ class Host:
                 self.closed = [c for c in self.closed if c["id"] != record["sessionId"]]
             chat.id, chat.cwd = record["sessionId"], Path(record["cwd"])
         chat.working = record["status"] != "idle" if isinstance(record.get("status"), str) else None
-        if chat.connected:
+        if chat.connected or chat.given_up is not None:
             return
         if record.get("bridgeSessionId") or _CONNECTED.search(_ESCAPES.sub(" ", chat.screen)):
             chat.connected, chat.screen = True, ""
             self.log(f"chat {chat.name}: connected")
         elif self.clock() - chat.started >= CONNECT_TIMEOUT:
             self.log(f"chat {chat.name}: not connected after {CONNECT_TIMEOUT:g}s, stopping it")
-            chat.proc.kill()
-            chat.proc.wait()
+            chat.given_up = self.clock()
+            chat.proc.terminate()  # not SIGKILL yet: it may be renewing its login
+
+    def _why(self, chat: Chat) -> list[str]:
+        """Why a chat did not connect, as its screen says. Of one that was resumed, never the screen itself:
+        it shows the conversation, which is not for the logs."""
+        text = _ESCAPES.sub(" ", chat.screen)
+        known = [why for pattern, why in _REASONS if pattern.search(text)]
+        if known:
+            return known
+        if chat.resumed:
+            return [f"its screen is not logged, it shows the conversation: `claude --resume {chat.id}` in {chat.cwd} "
+                    "shows what it waits for"]
+        lines = [" ".join(line.split()) for line in text.splitlines()]
+        return [line[:LINE_KEPT] for line in lines if line][-SCREEN_LINES:]
 
     def _failed(self, chat: Chat) -> None:
         if chat.connected and self.clock() - chat.started >= HEALTHY_AFTER:
@@ -355,9 +379,8 @@ class Host:
             self.log(f"chat {chat.name}: closed")
             return
         self.log(f"chat {chat.name}: exited with code {code}")
-        if not chat.connected:  # what it shows then is why, not a conversation
-            lines = [" ".join(line.split()) for line in _ESCAPES.sub(" ", chat.screen).splitlines()]
-            for line in [line for line in lines if line][-SCREEN_LINES:]:
+        if not chat.connected:
+            for line in self._why(chat):
                 self.log(f"chat {chat.name}: {line}")
         self._failed(chat)
         chat.connected = False
@@ -380,7 +403,8 @@ class Host:
             self.read(chat)
             if chat.proc.poll() is None and self.stopping is None:
                 self.refresh(chat)
-                if chat.closing is not None and self.clock() - chat.closing >= STOP_TIMEOUT:
+                since = chat.closing if chat.closing is not None else chat.given_up
+                if since is not None and self.clock() - since >= STOP_TIMEOUT:
                     chat.proc.kill()
             if chat.proc.poll() is not None:
                 self.ended(chat)

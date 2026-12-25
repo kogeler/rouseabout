@@ -12,7 +12,8 @@ rouseabout service logs -f # what the supervisor and Claude Code print
 
 | Symptom | Fix |
 | --- | --- |
-| `the hub is not logged in to Claude` | `rouseabout login` |
+| `the hub is not logged in to Claude` | `rouseabout login`. `its refresh token was refused` before it says that Claude Code removed the login itself. To hear of it at once, set [`on_failure`](configuration.md#supervisor) to a command that reaches you, a push to your phone for example: without the hub, the app cannot tell you |
+| `waiting for … to be mounted` | The disk of `memory_mount` is not there: projects start once it is. See the unit that mounts it (`systemctl --user status …`) |
 | `Remote Control is not enabled for the hub yet` | `rouseabout login` |
 | `Remote Control is not enabled in your Claude configuration yet` | `rouseabout login` (step 2: you answer Claude Code's question yourself) |
 | `not logged in to Claude: run claude auth login` | Projects' servers use your own login: `rouseabout login` logs you in (or `claude auth login`) |
@@ -40,7 +41,7 @@ rouseabout service logs -f # what the supervisor and Claude Code print
 | `status`: `settings file changed` | Claude Code starts no new session on that server until it restarts: `rouseabout reload --apply` |
 | Sessions in the Claude app show a 400K context on a 1M model | Not a limit rouseabout sets: Claude Code's `auto` auto-compact window, which Anthropic tunes per model (400K on the current 1M models) to lower the cost of long sessions. The model keeps its 1M window; the conversation is compacted near 400K. To use the full window in the projects' sessions, set `[defaults] env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW = "1000000" }`, then restart their servers (`restart_session` from the hub, or `rouseabout reload --apply`). Longer requests use more of your plan's limits |
 | A session refuses to read a GitHub repository other than the project's, even a public one ("GitHub access is scoped to…") | It runs in a `claude remote-control` server, whose sessions Claude Code gives its instructions for cloud sessions. Use `launch = "chat"` (the default since 0.17.0), then `rouseabout reload --apply` |
-| `chat …: not connected after 60s` in the logs | The chat asks something in its terminal, where nobody answers: the next lines show what. Run `claude` once in that folder, answer it, and the next try works; or use `launch = "server"` (also when it is the hub's chat) |
+| `chat …: not connected after 60s` in the logs | The chat asks something in its terminal, where nobody answers: the next lines say what, when it is known. Run `claude` once in that folder, answer it, and the next try works; or use `launch = "server"` (also when it is the hub's chat) |
 | A chat is no longer in the app | Its project closed for being idle, or it was stopped: ask the hub for the project's chats, and to bring that one back ([Finding a chat again](hub.md#finding-a-chat-again)). To keep a project from closing, ask to keep it open, or change `idle_stop` |
 | `chat …: its conversation … is open in another Claude Code` in the logs | A terminal or an editor has that conversation open, and two would write in it: close it there, the chat starts within 5 minutes |
 | A started project never closes | It is kept open (`status`, `list_sessions` say so): `rouseabout open --no-keep-open`, or ask the hub. Or something its sessions started still runs (a dev server, `tmux`…): it counts as work. Stop it, or `rouseabout close --force` |

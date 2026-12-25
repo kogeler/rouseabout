@@ -462,6 +462,16 @@ def test_doctor_safe_settings_file(load, env, projects, tmp_path):
         f"defaults: settings file {settings} applies to every session (hooks, permissions)"]
 
 
+def test_doctor_says_when_the_disk_of_the_memory_is_not_mounted(load, env, projects, tmp_path):
+    projects.add("app")
+    cfg = load('[defaults]\nmemory_dir = "/disk/{name}"\nmemory_mount = "/disk"\n')
+    warning = ("warning", "defaults: memory_mount /disk is not mounted: projects wait for it")
+    assert warning in doctor.checks(cfg, env, run=healthy_run(), which=lambda b: "/bin/claude", proc_root=tmp_path)
+    (tmp_path / "self").mkdir()
+    (tmp_path / "self" / "mountinfo").write_text("99 29 0:50 / /disk rw - fuse.rclone r: rw\n")
+    assert warning not in doctor.checks(cfg, env, run=healthy_run(), which=lambda b: "/bin/claude", proc_root=tmp_path)
+
+
 def test_purge_removes_existing_folders(tmp_path):
     present, missing = tmp_path / "cfg", tmp_path / "gone"
     (present / "sub").mkdir(parents=True)
