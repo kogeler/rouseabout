@@ -35,6 +35,8 @@ from rouseabout.config import Paths, UnsafeStateDir, private_dir, write_private
 from rouseabout.mcp import Tool, ToolError
 
 LOGIN_NEEDED = "the hub is not logged in to Claude: run `rouseabout login`"
+LOGIN_REFUSED = ("Claude Code removed the hub's login: its refresh token was refused (expired, revoked, or already "
+                 "replaced by one that was not saved)")
 REMOTE_NEEDED = "Remote Control is not enabled for the hub yet: run `rouseabout login`"
 REMOTE_PROMPT = "Enable Remote Control? (y/n)"
 ENABLE_TIMEOUT = 90.0
@@ -71,6 +73,7 @@ CHAT_NEXT = ("the chats named here are in the session list of the Claude app: th
              "for one more chat in this project, call start_session again with new_chat, or chat_name")
 ONBOARDED = "hasCompletedOnboarding"
 PROBE_TIMEOUT = 30.0
+CLAUDE_STOP = 4.0  # seconds `claude` gets after SIGTERM: it takes about 2 to save a login it renews (2.1.355)
 READY_AFTER = 3.0  # seconds a started server must stay up before start_session reports it
 START_WAIT = 30.0
 POLL = 0.5
@@ -224,12 +227,31 @@ def write_settings(path: Path, deny: tuple[str, ...] | list[str] = DENIED_TOOLS)
     write_private(path, json.dumps(settings(deny), indent=2))
 
 
+def run_claude(cmd: list[str], *, timeout: float | None = None, capture_output: bool = False,
+               **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run() (without its `check`) that stops the command with SIGTERM first when it takes too
+    long, or on Ctrl+C: also `claude auth status` renews a login, lost when it is killed meanwhile."""
+    if capture_output:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=CLAUDE_STOP)
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def probe(claude_bin: str, folder: Path, env: dict[str, str], settings_file: Path,
           timeout: float = PROBE_TIMEOUT) -> dict[str, Any]:
     """What a hub session starts with: the `init` event of a print-mode session started like one.
 
     Claude Code reports its tools, memory files and MCP servers before it sends anything
-    to the model; the session is killed right then.
+    to the model; the session is stopped right then. With SIGTERM first: killed while it renews
+    the hub's login, it would leave on disk a refresh token that is no longer valid.
     """
     cmd = [claude_bin, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
            "--settings", str(settings_file), "rouseabout probe: reply with nothing"]
@@ -259,7 +281,15 @@ def probe(claude_bin: str, folder: Path, env: dict[str, str], settings_file: Pat
                     return event
     finally:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGTERM)
+        # Reads on: a full or closed pipe could end it too early. Not reaped yet: the group stays its own
+        deadline = time.monotonic() + CLAUDE_STOP
+        while (time.monotonic() < deadline
+               and os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None):
+            if select.select([proc.stdout], [], [], 0.05)[0] and not os.read(proc.stdout.fileno(), 65536):
+                time.sleep(0.05)  # it closed its output, and is about to exit
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)  # also what it left in its group
         proc.wait()
         proc.stdout.close()
     raise HubError("claude did not report the tools of a hub session")
@@ -407,17 +437,32 @@ def prepare(paths: Paths) -> list[str]:
     return removed
 
 
-def logged_in(claude_bin: str, config_dir: Path, env: dict[str, str], run=subprocess.run) -> bool | None:
+def logged_in(claude_bin: str, config_dir: Path, env: dict[str, str], run=run_claude) -> bool | None:
     """Whether the master's configuration holds a Claude login; None when it cannot be told."""
     return claude_logged_in(claude_bin, {**env, "CLAUDE_CONFIG_DIR": str(config_dir)}, run)
 
 
-def claude_logged_in(claude_bin: str, env: dict[str, str], run=subprocess.run) -> bool | None:
-    """Whether the Claude configuration `env` selects holds a login; None when it cannot be told."""
+def login_removed(config_dir: Path) -> bool:
+    """Whether Claude Code emptied the login it keeps in `config_dir`, as it does once its refresh token is
+    refused (2.1.355). Only whether the tokens are there is looked at."""
     try:
+        login = json.loads((config_dir / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]
+        return login["accessToken"] == "" and login["refreshToken"] == ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def claude_logged_in(claude_bin: str, env: dict[str, str], run=run_claude) -> bool | None:
+    """Whether the Claude configuration `env` selects holds a login; None when it cannot be told."""
+    def ask() -> bool:
         result = run([claude_bin, "auth", "status"], env=env, capture_output=True, text=True, timeout=20,
                      stdin=subprocess.DEVNULL)
         return json.loads(result.stdout).get("loggedIn") is True
+
+    config_dir = Path(env.get("CLAUDE_CONFIG_DIR") or Path(env.get("HOME", "")) / ".claude")
+    try:
+        # It renews an expired login, and still says yes when that is refused and the login removed: ask again
+        return ask() and (not login_removed(config_dir) or ask())
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
         return None
 

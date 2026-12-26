@@ -77,6 +77,13 @@ settings = ""
 # Control takes one settings file). With a settings file, Remote Control no
 # longer turns on auto-compact and auto mode ahead of this machine's settings.
 memory_dir = ""
+# Where the disk that holds memory_dir is mounted, when it is one that comes
+# up later than rouseabout (rclone, sshfs, NFS), absolute or ~/... Projects
+# wait until it is mounted, and no folder is created under the mount point
+# meanwhile; the hub does not wait. The mount point itself, not a folder on
+# the disk. "" = no check.
+# Example: "~/mnt/cloud", with memory_dir = "~/mnt/cloud/claude-memory/{name}"
+memory_mount = ""
 # Claude in Chrome for new sessions: "" (machine setting), "on" or "off".
 chrome = ""
 # Name shown in the Claude apps. Fields: {name}, {parent}, {host}.

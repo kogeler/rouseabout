@@ -10,10 +10,12 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import FAKE_PID, Clock, Recorder, calls, fake_proc, wait_for
+from rouseabout import procscan
 from rouseabout import supervisor as sv
 from rouseabout.config import ServerOptions
 
@@ -233,6 +235,70 @@ def test_missing_claude_waits_for_the_person(make_sup, home):
     assert s.tool_sessions()["claude"] == {"error": child.last_error}
 
 
+MOUNTS = "29 1 0:26 / / rw - btrfs /dev/x rw\n"
+
+
+def test_projects_wait_for_the_disk_of_their_memory(make_sup, home, tmp_path):
+    """The hub starts, projects do not, and nothing is created under the mount point: it would keep the disk
+    from mounting."""
+    disk = tmp_path / "my disk"
+    disk.mkdir()
+    s = make_sup(f'[defaults]\nmemory_dir = "{disk}/memory/{{name}}"\nmemory_mount = "{disk}"\n', hub=True)
+    table = tmp_path / "proc" / "self" / "mountinfo"
+    s.step()  # no table at all: not known to be mounted
+    table.parent.mkdir()
+    table.write_text(MOUNTS)
+    s.clock.now += sv.MOUNT_RETRY
+    s.step()
+    child, why = alpha(s, home), f"waiting for {disk} to be mounted"
+    assert s.hub_child.proc is not None
+    assert child.proc is None and child.status == why and list(disk.iterdir()) == []
+    assert s.rec.messages("alpha").count(why) == 1  # said once
+    assert s.tool_ready(child.path, 0.0) == why  # what start_session answers
+    assert next(p for p in s.tool_sessions()["sessions"] if p["name"] == "alpha")["status"] == why
+    table.write_text(MOUNTS + f"99 29 0:50 / {str(disk).replace(' ', chr(92) + '040')} rw - fuse.rclone r: rw\n")
+    s.step()
+    assert child.proc is None  # checked again after MOUNT_RETRY, not at every tick
+    s.clock.now += sv.MOUNT_RETRY
+    s.step()
+    assert child.proc is not None and not child.mount_wait and child.last_error == ""
+    assert (disk / "memory" / "alpha").is_dir()
+    table.write_text(MOUNTS)  # it goes away: said once, and the project goes on
+    for _ in range(3):
+        s.clock.now += sv.MOUNT_RETRY
+        s.step()
+        s.step()
+    lost = [m for m in s.rec.messages() if "is no longer mounted" in m]
+    assert len(lost) == 1 and "alpha" in lost[0] and child.proc is not None
+
+
+def test_no_discovery_while_only_the_disk_is_missing(make_sup, home, tmp_path, monkeypatch):
+    s = make_sup('[defaults]\nmemory_dir = "/disk/{name}"\nmemory_mount = "/disk"\n')
+    s.step()
+    monkeypatch.setattr(s, "sync", lambda: pytest.fail("discovery"))
+    s.clock.now += sv.MOUNT_RETRY
+    s.step()
+    assert alpha(s, home).mount_wait and alpha(s, home).next_start == s.clock.now + sv.MOUNT_RETRY
+
+
+def test_mounted(tmp_path):
+    proc, real = tmp_path / "proc", tmp_path / "real"
+    (proc / "self").mkdir(parents=True)
+    real.mkdir()
+    (real / "folder").mkdir()
+    (tmp_path / "link").symlink_to("real")
+    (tmp_path / "loop").symlink_to("loop")
+    (proc / "self" / "mountinfo").write_text(f"29 1 0:26 / / rw - x x rw\nodd\n99 29 0:50 / {real} rw - fuse.r r: rw\n")
+    for path, there in ((real, True), (tmp_path / "link", True), (Path("/"), True), (real / "folder", False),
+                        (tmp_path / "loop", False), (tmp_path / "none", False), (tmp_path, False)):
+        assert procscan.mounted(path, proc) is there, path
+
+
+def test_memory_mount_needs_no_restart():
+    options = ServerOptions(memory_dir="/disk/{name}")
+    assert replace(options, memory_mount="/disk") == options != replace(options, memory_dir="")
+
+
 def test_memory_guard(make_sup, home, tmp_path):
     s = make_sup('min_free_memory = "8GiB"\n')
     s.step()
@@ -375,8 +441,9 @@ def test_restart_requests(make_sup, home):
     sv.request(state_file, {"action": "restart", "path": str(child.path)})
     sv.request(state_file, {"action": "restart", "path": "/unknown"})
     (sv.restart_dir(state_file) / "junk.json").write_text("not json")
-    child.failures = 4
+    child.failures, child.notified = 4, True
     s.step()
+    assert not child.notified  # someone acted: the next failure is news
     assert first.poll() is not None and child.proc not in (None, first)
     assert child.restarts == 1 and child.failures == 0
     assert any("unknown project: /unknown" in m for m in s.rec.messages())
@@ -1114,6 +1181,98 @@ def test_hub_cannot_be_prepared(on_demand):
     s.cfg.paths.data_dir.write_text("not a folder")
     s.step()
     assert s.hub_child.proc is None and s.hub_child.last_error.startswith("cannot prepare the hub")
+
+
+def test_hub_login_that_cannot_be_renewed(on_demand):
+    """`auth status` says yes and removes the login it could not renew: the hub does not start to find out."""
+    s = on_demand(hub=True)
+    s.env["FAKE_LOGIN"] = "refused"
+    s.step()
+    assert s.hub_child.proc is None and s.hub_child.last_error == hubmod.LOGIN_NEEDED
+    assert hubmod.LOGIN_REFUSED in s.rec.messages("hub") and s.hub_lock is None
+    assert s.hub_child.status == "login required, retry in 5m 0s"
+
+
+def test_hub_login_removed_during_the_probes(on_demand):
+    s = on_demand(hub=True)
+    s.env["FAKE_PROBE"] = "refused"
+    s.step()
+    assert s.hub_child.proc is None and s.hub_child.last_error == hubmod.LOGIN_NEEDED
+    assert hubmod.LOGIN_REFUSED in s.rec.messages("hub")
+
+
+def test_hub_stops_once_its_login_is_removed(on_demand, tmp_path):
+    from conftest import LOGIN_GONE
+    s = on_demand(hub=True)
+    told = tmp_path / "told"
+    s.cfg.supervisor.on_failure = f"touch {told}"
+    s.step()
+    s.step()
+    proc = s.hub_child.proc
+    assert proc is not None
+    s.hub_child.notified = True  # of a failure at boot, solved since
+    s.clock.now += s.cfg.supervisor.healthy_after
+    login = s.cfg.paths.hub_config_dir / ".credentials.json"
+    login.write_text(LOGIN_GONE)
+    s.step()
+    login.unlink()  # it was being written
+    s.step()
+    login.write_text(LOGIN_GONE)
+    s.step()
+    assert s.hub_child.proc is proc
+    s.step()
+    assert proc.poll() is not None and s.hub_child.proc is None
+    assert s.hub_child.last_error == hubmod.LOGIN_NEEDED and s.hub_lock is None  # `login` can write its files
+    assert wait_for(told.exists)  # on_failure: at once
+
+
+def test_login_removed(tmp_path):
+    from conftest import LOGIN_GONE
+    file = tmp_path / ".credentials.json"
+    assert hubmod.login_removed(tmp_path) is False
+    for text, gone in ((LOGIN_GONE, True), ("{", False), ("[]", False), ("{}", False), ('{"claudeAiOauth": 1}', False),
+                       ('{"claudeAiOauth": {"accessToken": "", "refreshToken": "r"}}', False),
+                       ('{"claudeAiOauth": {"accessToken": "a", "refreshToken": ""}}', False)):
+        file.write_text(text)
+        assert hubmod.login_removed(tmp_path) is gone
+    # The first answer comes from before the login was removed
+    file.write_text(LOGIN_GONE)
+    answers = ['{"loggedIn": true}', '{"loggedIn": false}']
+    assert hubmod.logged_in("c", tmp_path, {}, lambda *a, **k: SimpleNamespace(stdout=answers.pop(0))) is False
+    assert not answers
+
+
+def test_probe_lets_a_login_be_renewed(on_demand, monkeypatch):
+    """Killed while it renews the hub's login, Claude Code would leave a refresh token that is no longer valid."""
+    s = on_demand()
+    paths = s.cfg.paths
+    hubmod.prepare(paths)
+    hubmod.write_settings(paths.hub_settings)
+    env = {**s.env, "CLAUDE_CONFIG_DIR": str(paths.hub_config_dir), "FAKE_PROBE": "renews"}
+    hubmod.probe(s.cfg.supervisor.claude_bin, paths.hub_dir, env, paths.hub_settings)
+    assert (paths.hub_config_dir / ".credentials.json").read_text() == "renewed"
+    monkeypatch.setattr(hubmod, "CLAUDE_STOP", 0.3)  # one that does not stop is killed
+    started, procs, popen = time.monotonic(), [], subprocess.Popen
+    monkeypatch.setattr(hubmod.subprocess, "Popen", lambda *a, **k: procs.append(popen(*a, **k)) or procs[-1])
+    hubmod.probe(s.cfg.supervisor.claude_bin, paths.hub_dir, {**env, "FAKE_PROBE": "stubborn"}, paths.hub_settings)
+    assert time.monotonic() - started >= 0.3 and procs[0].returncode == -signal.SIGKILL
+
+
+def test_run_claude_asks_to_stop_first(tmp_path, monkeypatch):
+    """`claude auth status` renews a login too: out of time, it may still save it."""
+    done = hubmod.run_claude([sys.executable, "-c", "print('out')"], capture_output=True, text=True, timeout=20)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "out\n", "")
+    saved, ready = tmp_path / "saved", tmp_path / "ready"
+    script = ("import pathlib, signal, sys, time\n"
+              "def stop(*_):\n    pathlib.Path(sys.argv[1]).touch()\n    sys.exit(143)\n"
+              "signal.signal(signal.SIGTERM, stop if sys.argv[3] == 'saves' else signal.SIG_IGN)\n"
+              "pathlib.Path(sys.argv[2]).touch()\ntime.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        hubmod.run_claude([sys.executable, "-c", script, saved, ready, "saves"], timeout=2)
+    assert ready.exists() and saved.exists()
+    monkeypatch.setattr(hubmod, "CLAUDE_STOP", 0.2)
+    with pytest.raises(subprocess.TimeoutExpired):
+        hubmod.run_claude([sys.executable, "-c", script, saved, ready, "ignores"], timeout=1)
 
 
 def test_hub_login_unknown_still_starts(on_demand, monkeypatch):

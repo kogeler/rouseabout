@@ -43,12 +43,39 @@ The hub's options are fixed and ignore these, but for `launch`, `capacity` and `
 | `capacity` | `32` | Maximum concurrent sessions per project |
 | `settings` | `""` | Settings file passed with `--settings`, absolute or `~/…`. Keep it where sessions cannot write. Claude Code reads it once: after a change, `status` flags the servers and `reload --apply` restarts them |
 | `memory_dir` | `""` | Folder of each project's Claude Code auto memory, absolute or `~/…`. Fields: `{name}`, `{parent}`, `{host}`, e.g. `"~/claude-memory/{name}"`; created when missing. `""` leaves it where Claude Code keeps it. Claude Code gets it as `autoMemoryDirectory` in a settings file that rouseabout writes for each server before it starts, in its runtime folder (`settings/`), with the contents of `settings` if set: `claude remote-control` takes one settings file. With a settings file, Remote Control no longer turns on auto-compact and auto mode for the sessions ahead of this machine's own settings (`claude remote-control --help`). A change applies when a server restarts |
+| `memory_mount` | `""` | Where the disk that holds `memory_dir` is mounted, when it may come up later than rouseabout (rclone, sshfs, NFS), absolute or `~/…`. Projects do not start until it is mounted, and nothing is created under the mount point meanwhile; the hub does not wait. The mount point itself, not a folder on the disk; a symbolic link to it will do. `""`: no check. A change needs no restart of the servers. See [Memory on a disk that is mounted later](#memory-on-a-disk-that-is-mounted-later) |
 | `chrome` | `""` | Claude in Chrome for new sessions: `""` (machine setting), `"on"` or `"off"` |
 | `name_template` | `"{name}"` | Environment name in the app. Fields: `{name}`, `{parent}`, `{host}` |
 | `create_session` | `true` | With `launch = "server"`: keep one session open in the folder; `false` passes `--no-create-session-in-dir` (the app starts sessions itself, and an idle server uses less memory) |
 | `extra_args` | `[]` | Arguments appended to the `claude` command (`launch = "chat"` leaves out `-v` and `--[no-]create-session-in-dir`). Without `allow_bypass`, only `-v`/`--verbose`, `-d`/`--debug[=filter]`, `--debug-file`, `--remote-control-session-name-prefix`, `--[no-]create-session-in-dir` |
 | `env` | `{}` | Extra environment variables for the server and its sessions, which can read them: no secrets. `ROUSEABOUT_*`, `NOTIFY_SOCKET` and `WATCHDOG_*` are refused (rouseabout's marks, the hub's MCP access, systemd's socket). `CLAUDE_CONFIG_DIR` (absolute or `~/…`) gives the projects another Claude configuration: discovery, idle checks, `trust` and `login` then use it too. The service's own `CLAUDE_CONFIG_DIR`, or your shell's, is never used for projects. Example: `{ CLAUDE_CODE_AUTO_COMPACT_WINDOW = "1000000" }` lets the sessions use the full 1M context window before they compact (Claude Code's `auto` window is 400K on the current 1M models). A change applies when a server restarts: `restart_session` from the hub, or `rouseabout reload --apply` |
 | `allow_bypass` | `false` | Allows `bypassPermissions` and any `extra_args` flag |
+
+### Memory on a disk that is mounted later
+
+A network disk mounted by a user service may come up after rouseabout, or not at all. Name its mount point, and projects wait for it:
+
+```toml
+[defaults]
+memory_dir = "~/mnt/cloud/claude-memory/{name}"
+memory_mount = "~/mnt/cloud"
+```
+
+That is enough. To also have systemd start rouseabout after the first attempt to mount it, add a drop-in, which `service install` leaves alone (it rewrites the unit only):
+
+```ini
+# ~/.config/systemd/user/rouseabout.service.d/mount.conf
+[Unit]
+After=cloud-mount.service
+```
+
+Then `systemctl --user daemon-reload`. `After=` alone does not protect the mount point: when that attempt fails, rouseabout starts all the same. Do not use `Requires=`: without the disk, there would be no hub either.
+
+What it does not do:
+
+- `on_failure` does not run for a disk that never comes: the logs, `status`, `list_sessions` and `doctor` say so.
+- Projects that run when the disk goes away are not stopped, which would interrupt their sessions: the logs warn. Claude Code may then write memory under the empty mount point. If the disk refuses to mount again because of that, close the projects, look at what is there, and move it away.
+- With an automount (`x-systemd.automount`, autofs), the mount point is always there, so projects do not wait: the first one to start mounts the disk, and rouseabout waits for that. Nothing can be written under it, so `memory_mount` is not needed.
 
 ## [hub]
 

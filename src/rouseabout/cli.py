@@ -9,7 +9,6 @@ import json
 import os
 import shlex
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -120,7 +119,7 @@ def cmd_status(cfg: Config, args, env, out, wall=time.time) -> int:
             parts.append("older Claude Code: " + ("restarts once its sessions are idle"
                                                   if cfg.supervisor.restart_on_update == "idle"
                                                   else "restart to update"))
-        if p.get("last_error"):
+        if p.get("last_error") and p["last_error"] != p["status"]:
             parts.append(f"last: {p['last_error']}")
         print(" · ".join(parts), file=out)
     return 0
@@ -238,7 +237,7 @@ def folder_arg(cfg: Config, raw: str) -> Path:
     return path
 
 
-def cmd_trust(cfg: Config, args, env, out, stdin=None, run=subprocess.run) -> int:
+def cmd_trust(cfg: Config, args, env, out, stdin=None, run=hub.run_claude) -> int:
     stdin = stdin or sys.stdin
     if not (stdin.isatty() and out.isatty()):
         raise CliError(f"no terminal: in a terminal, run `cd {shlex.quote(args.path)} && claude`, accept the "
@@ -253,7 +252,7 @@ def cmd_trust(cfg: Config, args, env, out, stdin=None, run=subprocess.run) -> in
     claude = find_claude(cfg, env)
     print(f"starting {claude} in {path}: accept the trust prompt, then quit with /exit", file=out, flush=True)
     try:  # with the configuration discovery reads, whatever CLAUDE_CONFIG_DIR this shell has
-        run([claude], cwd=path, check=False, env=cfg.person_env(env))
+        run([claude], cwd=path, env=cfg.person_env(env))
     except OSError as exc:
         raise CliError(f"cannot run {claude}: {exc}") from None
     if not is_trusted(cfg, path):
@@ -264,7 +263,7 @@ def cmd_trust(cfg: Config, args, env, out, stdin=None, run=subprocess.run) -> in
     return 0
 
 
-def cmd_login(cfg: Config, args, env, out, stdin=None, run=subprocess.run, enable=hub.enable_remote,
+def cmd_login(cfg: Config, args, env, out, stdin=None, run=hub.run_claude, enable=hub.enable_remote,
               harden=hub.harden, lock=hub.lock, clock=time.monotonic, sleep=time.sleep) -> int:
     """Log the hub in to Claude in its own configuration, and enable its Remote Control; check that you
     are logged in yourself, and that your configuration has Remote Control enabled (once per machine).
@@ -339,7 +338,7 @@ def _own_env(cfg: Config, env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in cfg.person_env(env).items() if k not in (hub.URL_VAR, hub.TOKEN_VAR)}
 
 
-def login_check(cfg: Config, env: dict[str, str], out, run=subprocess.run) -> int:
+def login_check(cfg: Config, env: dict[str, str], out, run=hub.run_claude) -> int:
     """`rouseabout login --check`: what `rouseabout login` would still have to do, without a terminal; 1
     when something is missing (the hub could not run, or projects could not start)."""
     try:
@@ -369,7 +368,7 @@ def own_login(cfg: Config, claude: str, env: dict[str, str], args, out, run) -> 
         return
     print("  you are not logged in to Claude: logging you in (claude auth login)", file=out, flush=True)
     try:
-        run([claude, "auth", "login", *(["--sso"] if args.sso else [])], env=own_env, check=False)
+        run([claude, "auth", "login", *(["--sso"] if args.sso else [])], env=own_env)
     except OSError as exc:
         raise CliError(f"cannot run {claude}: {exc}") from None
     if not hub.claude_logged_in(claude, own_env, run):
@@ -381,7 +380,7 @@ def _hub_login(claude: str, config_dir: Path, claude_env, args, env, out, run) -
     print(f"logging the hub in to Claude (its own configuration: {config_dir}); your own login is not used "
           "or changed", file=out, flush=True)
     try:
-        run([claude, "auth", "login", *(["--sso"] if args.sso else [])], env=claude_env, check=False)
+        run([claude, "auth", "login", *(["--sso"] if args.sso else [])], env=claude_env)
     except OSError as exc:
         raise CliError(f"cannot run {claude}: {exc}") from None
     if not hub.logged_in(claude, config_dir, env, run):

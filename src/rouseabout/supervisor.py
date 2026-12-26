@@ -76,6 +76,7 @@ NOT_IN_UNIT = ("rouseabout does not run as its systemd service here, so nothing 
 REQUEST_MAX_AGE = 300.0  # seconds after which a request nobody handled is dropped (its command gave up)
 CALL_TIMEOUT = 60.0  # seconds an MCP tool waits for the supervisor's loop, at least
 MEMORY_RETRY = 10.0  # seconds between two checks of the free memory a server waits for
+MOUNT_RETRY = 5.0  # the same, for the disk of memory_mount
 # Never passed on to what the supervisor starts (servers, claude's other commands, on_failure):
 # the hub's MCP access, which its server and its tool probes alone get back, and systemd's
 # notification socket (the unit accepts notifications from any of its processes).
@@ -291,6 +292,7 @@ class Child:
     last_error_at: float | None = None
     external_pid: int | None = None
     memory_wait: bool = False
+    mount_wait: bool = False
     claude: locate.Claude | None = None  # the Claude Code it runs
     outdated: bool = False
     login_failed: bool = False
@@ -325,7 +327,7 @@ class Child:
 
 class Supervisor:
     def __init__(self, cfg: Config, env: dict[str, str] | None = None, log=None,
-                 clock=time.monotonic, wall=time.time, proc_root=Path("/proc"), run_cmd=subprocess.run):
+                 clock=time.monotonic, wall=time.time, proc_root=Path("/proc"), run_cmd=hub.run_claude):
         self.cfg = cfg
         self.env = without_bootloader(os.environ if env is None else env)
         self.log = log or Logger(cfg.supervisor.log_format)
@@ -333,6 +335,8 @@ class Supervisor:
         self.wall = wall
         self.proc_root = proc_root
         self.run_cmd = run_cmd
+        self.login_gone = False  # the hub's, at the last look
+        self.next_mount_check, self.mount_lost = 0.0, False
         self.harden = hub.harden
         self.children: dict[Path, Child] = {}
         self.hooks: list[subprocess.Popen] = []
@@ -446,6 +450,8 @@ class Supervisor:
                 child.next_start = self.clock() + MEMORY_RETRY
                 return
         child.memory_wait = False
+        if self.waits_for_mount(child):
+            return
         claude = self.find_claude()
         if claude is None:  # nothing to retry quickly: the person has to install or point to it
             child.last_error, child.last_error_at = self.claude_error, self.wall()
@@ -491,6 +497,34 @@ class Supervisor:
         self.log(f"started (pid {child.proc.pid}): {shlex.join(cmd[1:])}", child.name)
         child.pump = threading.Thread(target=self._pump, args=(child, child.proc), daemon=True)
         child.pump.start()
+
+    def waits_for_mount(self, child: Child) -> bool:
+        """Whether a server that is due waits for the disk of its memory folder: created now, that folder
+        would be under the mount point, and keep the disk from mounting."""
+        mount = child.options.memory_mount  # "" for the hub, which has no memory folder: it never waits
+        waits = bool(mount) and not procscan.mounted(Path(mount), self.proc_root)
+        if waits:
+            child.status = f"waiting for {mount} to be mounted"
+            if not child.mount_wait:
+                self.log(child.status, child.name, "warning")
+            child.last_error, child.last_error_at = child.status, self.wall()  # what start_session answers
+            child.next_start = self.clock() + MOUNT_RETRY
+        child.mount_wait = waits
+        return waits
+
+    def check_mount(self) -> None:
+        """Say when the disk of the memory folders goes away under running projects. They are not stopped,
+        which would interrupt their sessions."""
+        if self.clock() < self.next_mount_check:
+            return
+        self.next_mount_check = self.clock() + MOUNT_RETRY
+        mount = self.cfg.defaults.memory_mount
+        names = [c.name for c in self.children.values() if c.proc is not None and not c.is_hub]
+        lost = bool(mount and names) and not procscan.mounted(Path(mount), self.proc_root)
+        if lost and not self.mount_lost:
+            self.log(f"{mount} is no longer mounted, and the memory of running projects is there: "
+                     f"{', '.join(names)}. What they write now may keep it from being mounted again", level="warning")
+        self.mount_lost = lost
 
     def _cannot_start(self, child: Child, why: str) -> None:
         child.last_error = f"cannot start: {why}"
@@ -548,6 +582,8 @@ class Supervisor:
                      child.name, "warning")
         logged_in = hub.logged_in(claude, paths.hub_config_dir, self.plain_env(), self.run_cmd)
         self.heartbeat()
+        if hub.login_removed(paths.hub_config_dir):
+            return self._login_removed(child)
         if logged_in is False:
             return self._hub_failed(child, hub.LOGIN_NEEDED, needs="login")
         if child.options.launch == "chat" and not hub.remote_enabled(paths.hub_config_dir):
@@ -558,6 +594,8 @@ class Supervisor:
             return self._hub_failed(child, f"hub not started: {exc}")
         finally:
             self.heartbeat()
+        if hub.login_removed(paths.hub_config_dir):  # a probe may be the one that had to renew it
+            return self._login_removed(child)
         missing = [tool for tool in hub.mcp_tools() if tool not in tools]
         if missing:  # a hub without them could do nothing
             return self._hub_failed(child, f"hub not started: its sessions would not get rouseabout's tools "
@@ -580,6 +618,21 @@ class Supervisor:
         self.log(error, child.name, "error")
         self._schedule_retry(child, 0.0, None, needs=needs)
         return False
+
+    def _login_removed(self, child: Child) -> bool:
+        self.log(hub.LOGIN_REFUSED, child.name, "error")
+        return self._hub_failed(child, hub.LOGIN_NEEDED, needs="login")
+
+    def check_hub_login(self) -> None:
+        """Stop a hub whose login is gone: nobody could use it, and `login` needs its files. Gone at two
+        looks in a row: Claude Code may be writing it."""
+        child, seen = self.hub_child, self.login_gone
+        self.login_gone = (child is not None and child.proc is not None
+                           and hub.login_removed(self.cfg.paths.hub_config_dir))
+        if self.login_gone and seen:
+            self.login_gone = False
+            self.stop_children([child])
+            self._login_removed(child)
 
     def release_hub(self) -> None:
         """Let `login` write the hub's files again: the hub is not running."""
@@ -612,6 +665,8 @@ class Supervisor:
         """SIGTERM every server at once, then SIGKILL the ones still running, then what they left."""
         running = []
         for child in children:
+            if child.proc is not None:
+                self._ran(child, self.clock() - child.started_at)
             proc, child.proc = child.proc, None
             child.running_options = None
             if proc is not None and proc.poll() is None:
@@ -685,14 +740,18 @@ class Supervisor:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, sig)
 
+    def _ran(self, child: Child, ran: float) -> None:
+        """A server that ran long enough was healthy: what fails next is news, for on_failure too."""
+        if ran >= self.cfg.supervisor.healthy_after:
+            child.failures = 0
+            child.notified = False
+
     def _schedule_retry(self, child: Child, ran: float, code: int | None, needs: str = "") -> None:
         """Start it again later. `needs`: what only the person can fix (a key of NEEDS), or ""."""
         sup = self.cfg.supervisor
         if child.is_hub:
             self.release_hub()
-        if ran >= sup.healthy_after:
-            child.failures = 0
-            child.notified = False
+        self._ran(child, ran)
         child.failures += 1
         # When it needs the person, quick retries cannot help: wait the longest delay. The exponent is
         # capped: a float overflows after about a thousand failures in a row.
@@ -1396,7 +1455,7 @@ class Supervisor:
                 if child.proc is not None:
                     stopping.append(child)
                     child.restarts += 1
-                child.failures = 0
+                child.failures, child.notified = 0, False  # someone acted: tell them if it fails again
                 continue
             self.log(f"not restarted: {skipped[child.path]}", child.name, "warning")
         self.stop_children(stopping)
@@ -1518,6 +1577,8 @@ class Supervisor:
                 child.status = "pending"
                 child.next_start = now
         due = [c for c in self.children.values() if c.proc is None and c.external_pid is None and now >= c.next_start]
+        # Before the discovery: while the disk is away, nothing else is looked at every few seconds
+        due = [c for c in due if not (c.mount_wait and self.waits_for_mount(c))]
         if any(not c.is_hub for c in due):
             if self.sync():  # a project may have stopped being eligible since the last discovery
                 due = [c for c in self.children.values()
@@ -1560,6 +1621,8 @@ class Supervisor:
             self.sync()
             self.stop_strays()
         self.check_updates()
+        self.check_hub_login()
+        self.check_mount()
         self.close_idle()
         self.launch_due()
         self.write_state()

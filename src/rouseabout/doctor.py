@@ -29,7 +29,7 @@ def _run(run, argv: list[str], env: dict[str, str] | None = None):
         return subprocess.CompletedProcess(argv, 127, "", str(exc))
 
 
-def checks(cfg: Config, env: dict[str, str], run=subprocess.run, which=shutil.which,
+def checks(cfg: Config, env: dict[str, str], run=hub.run_claude, which=shutil.which,
            proc_root: Path = Path("/proc"), find=None) -> list[tuple[str, str]]:
     """List of (level, message) with level in ok / warning / error."""
     results: list[tuple[str, str]] = [("ok", f"configuration: {cfg.paths.config_file}"
@@ -108,6 +108,8 @@ def checks(cfg: Config, env: dict[str, str], run=subprocess.run, which=shutil.wh
         env_path = dict(opts.env).get("PATH")  # replaces the unit's PATH: check it the same way
         for problem in path_problems(env_path) if env_path else []:
             results.append(("warning", f"defaults: env PATH: {problem}"))
+    if opts.memory_mount and not procscan.mounted(Path(opts.memory_mount), proc_root):
+        results.append(("warning", f"defaults: memory_mount {opts.memory_mount} is not mounted: projects wait for it"))
     if opts.settings:
         results.extend(_check_settings(Path(opts.settings).expanduser(), eligible))
     served = len(running) + 1  # and the hub

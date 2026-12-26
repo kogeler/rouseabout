@@ -324,6 +324,84 @@ def test_a_question_nobody_answers(host):
     assert "chat app: not connected after 60s, stopping it" in h.lines and "chat app: Yes, I accept?" in h.lines
 
 
+def test_a_conversation_is_not_logged(host, monkeypatch):
+    """A resumed chat draws its conversation, in one line as the logs see it: they only get what is known to
+    keep it from connecting."""
+    secret = "what we talked about " * 300
+    shown = "its screen is not logged, it shows the conversation"
+    login = "\x1b[2CNot logged in\x1b[1C· Please run /login"
+    for screen, why in ((secret, f"{shown}: `claude --resume"),
+                        (secret + login, f"{shown}; it speaks of a missing login:"),
+                        (secret + "Enable Remote Control? (y/n)", f"{shown}; it speaks of enabling Remote Control:"),
+                        (secret + "Do you trust this folder?", f"{shown}; it speaks of trusting its folder:")):
+        monkeypatch.setenv("FAKE_SCREEN", screen)
+        h = host(how="ask")
+        h.restore()
+        transcripts.transcript(h.transcripts, h.folder, h.chats[0].id).parent.mkdir(parents=True, exist_ok=True)
+        say(h, h.chats[0], "hello")
+        until(h, lambda h=h: "talked" in h.chats[0].screen)
+        h.clock.now += chats.CONNECT_TIMEOUT
+        assert until(h, lambda h=h: h.chats[0].proc is None) == 1
+        assert any(line.startswith(f"chat app: {why}") for line in h.lines)
+        assert not any("talked" in line for line in h.lines)
+        # The conversation may be about a login: the supervisor must not take that for the reason
+        assert not any(sv.LOGIN_RE.search(line) or sv.REMOTE_RE.search(line) for line in h.lines)
+        h.file.unlink()
+
+
+def test_what_a_new_chat_asks_is_logged(host, monkeypatch):
+    for screen, why in (("Not logged in · Please run /login", "it is not logged in to Claude"),
+                        ("Enable Remote Control? (y/n)", 'it asks "Enable Remote Control?"'),
+                        ("Do you trust this folder?", "it asks whether to trust its folder")):
+        monkeypatch.setenv("FAKE_SCREEN", screen)
+        h = host(how="ask")
+        h.restore()
+        until(h, lambda h=h: h.chats[0].screen.strip())
+        h.clock.now += chats.CONNECT_TIMEOUT
+        until(h, lambda h=h: h.chats[0].proc is None)
+        assert h.lines[-1] == f"chat app: {why}"
+        h.file.unlink()
+
+
+def test_a_new_chat_someone_wrote_in_is_not_logged(host, monkeypatch):
+    """Connected in a way the host does not know: its screen shows a conversation too."""
+    monkeypatch.setenv("FAKE_SCREEN", "what we talked about")
+    h = host(how="ask")
+    h.restore()
+    until(h, lambda: "talked" in h.chats[0].screen)
+    transcripts.transcript(h.transcripts, h.folder, h.chats[0].id).parent.mkdir(parents=True, exist_ok=True)
+    say(h, h.chats[0], "hello")
+    h.clock.now += chats.CONNECT_TIMEOUT
+    until(h, lambda: h.chats[0].proc is None)
+    assert "its screen is not logged" in h.lines[-1] and not any("talked" in line for line in h.lines)
+
+
+def test_a_new_chat_logs_short_lines(host, monkeypatch):
+    monkeypatch.setenv("FAKE_SCREEN", "odd " * 1000 + "Accept?")
+    h = host(how="ask")
+    h.restore()
+    until(h, lambda: "odd" in h.chats[0].screen)
+    h.clock.now += chats.CONNECT_TIMEOUT
+    until(h, lambda: h.chats[0].proc is None)
+    assert max(map(len, h.lines)) <= len("chat app: ") + chats.LINE_KEPT
+    assert h.lines[-1].endswith("odd Accept?")  # the question comes last
+
+
+def test_a_chat_that_does_not_connect_is_asked_to_stop_first(host):
+    """Killed at once, it could lose a login it is renewing."""
+    h = host(how="stubborn-ask")
+    h.restore()
+    until(h, lambda: "accept" in h.chats[0].screen)
+    chat = h.chats[0]
+    h.clock.now += chats.CONNECT_TIMEOUT
+    for _ in range(3):
+        h.step()
+        time.sleep(0.1)
+    assert chat.proc is not None and h.lines.count("chat app: not connected after 60s, stopping it") == 1
+    h.clock.now += chats.STOP_TIMEOUT
+    assert until(h, lambda: chat.proc is None) == 1 and "chat app: exited with code -9" in h.lines
+
+
 def test_a_chat_that_ends_before_it_connects_is_not_over(host):
     """Only a chat someone could write in was left with /exit; at a boot, the network may not be up yet."""
     h = host(how="ask")
