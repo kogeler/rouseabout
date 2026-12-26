@@ -29,7 +29,7 @@ def _run(run, argv: list[str], env: dict[str, str] | None = None):
         return subprocess.CompletedProcess(argv, 127, "", str(exc))
 
 
-def checks(cfg: Config, env: dict[str, str], run=subprocess.run, which=shutil.which,
+def checks(cfg: Config, env: dict[str, str], run=hub.run_claude, which=shutil.which,
            proc_root: Path = Path("/proc"), find=None) -> list[tuple[str, str]]:
     """List of (level, message) with level in ok / warning / error."""
     results: list[tuple[str, str]] = [("ok", f"configuration: {cfg.paths.config_file}"

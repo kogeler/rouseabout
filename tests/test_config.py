@@ -259,7 +259,8 @@ log_format = "json"
     ("[defaults]\nmemory_dir = \"~/m/{nope}\"", "defaults.memory_dir: invalid template"),
     ("[defaults]\nmemory_dir = 1", "defaults.memory_dir: must be a string"),
     ("[defaults]\nmemory_mount = \"m\"", "defaults.memory_mount: path 'm' must be absolute or start with ~/"),
-    ("[defaults]\nmemory_mount = \"/m\"", "defaults.memory_mount: must be the folder where the disk"),
+    ("[defaults]\nmemory_mount = \"/m\"", "defaults.memory_mount: only with memory_dir"),
+    ("[defaults]\nmemory_dir = \"/m/../n/{name}\"\nmemory_mount = \"/m\"", "defaults.memory_mount: must be the folder"),
     ("[defaults]\nmemory_dir = \"/n/{name}\"\nmemory_mount = \"/m\"", "defaults.memory_mount: must be the folder"),
     # What the supervisor alone hands out: its marks, the hub's MCP access, systemd's socket.
     ("[defaults]\nenv = { ROUSEABOUT_MCP_TOKEN = \"x\", NOTIFY_SOCKET = \"/run/n\" }",

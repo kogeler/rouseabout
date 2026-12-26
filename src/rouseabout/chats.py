@@ -57,11 +57,15 @@ _ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~
 _CONNECTED = re.compile(r"remote-control\s+is\s+active|/rc\s+active")
 
 # What keeps a chat from connecting, as Claude Code's own screen words it (2.1.355), and what is logged then,
-# worded so that the supervisor knows it (its LOGIN_RE, REMOTE_RE).
+# worded so that the supervisor knows it (its LOGIN_RE, REMOTE_RE); then what is logged of a screen that also
+# shows a conversation, which may only speak of it: worded so that the supervisor takes no notice.
 _REASONS = (
-    (re.compile(r"(?:not logged in|login expired)\s*·", re.IGNORECASE), "it is not logged in to Claude"),
-    (re.compile(r"Enable\s+Remote\s+Control\?"), 'it asks "Enable Remote Control?"'),
-    (re.compile(r"trust\s+this\s+folder", re.IGNORECASE), "it asks whether to trust its folder"),
+    (re.compile(r"(?:not logged in|login expired)\s*·", re.IGNORECASE), "it is not logged in to Claude",
+     "a missing login"),
+    (re.compile(r"Enable\s+Remote\s+Control\?"), 'it asks "Enable Remote Control?"',
+     "enabling Remote Control"),
+    (re.compile(r"trust\s+this\s+folder", re.IGNORECASE), "it asks whether to trust its folder",
+     "trusting its folder"),
 )
 
 
@@ -345,17 +349,19 @@ class Host:
             chat.proc.terminate()  # not SIGKILL yet: it may be renewing its login
 
     def _why(self, chat: Chat) -> list[str]:
-        """Why a chat did not connect, as its screen says. Of one that was resumed, never the screen itself:
-        it shows the conversation, which is not for the logs."""
+        """Why a chat did not connect, as its screen says. Of one with a conversation (resumed, or begun
+        although it did not look connected), never the screen itself: that is not for the logs."""
         text = _ESCAPES.sub(" ", chat.screen)
-        known = [why for pattern, why in _REASONS if pattern.search(text)]
+        known = [(why, topic) for pattern, why, topic in _REASONS if pattern.search(text)]
+        if chat.resumed or transcripts.transcript(self.transcripts, chat.cwd, chat.id).exists():
+            speaks = f"; it speaks of {', '.join(topic for _, topic in known)}" if known else ""
+            return [f"its screen is not logged, it shows the conversation{speaks}: `claude --resume {chat.id}` in "
+                    f"{chat.cwd} shows what it waits for"]
         if known:
-            return known
-        if chat.resumed:
-            return [f"its screen is not logged, it shows the conversation: `claude --resume {chat.id}` in {chat.cwd} "
-                    "shows what it waits for"]
+            return [why for why, _ in known]
         lines = [" ".join(line.split()) for line in text.splitlines()]
-        return [line[:LINE_KEPT] for line in lines if line][-SCREEN_LINES:]
+        # The end of a long one: a full-screen display comes as one line, with the question last
+        return [line[-LINE_KEPT:] for line in lines if line][-SCREEN_LINES:]
 
     def _failed(self, chat: Chat) -> None:
         if chat.connected and self.clock() - chat.started >= HEALTHY_AFTER:

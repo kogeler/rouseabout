@@ -212,16 +212,27 @@ def memory_of(pid: int, proc_root: Path = Path("/proc"), also=()) -> int | None:
     return sum(sizes) * 1024 if sizes else None
 
 
+MAX_LINKS = 40  # symbolic links followed to a mount point, as many as the kernel follows
+
+
 def mounted(path: Path, proc_root: Path = Path("/proc")) -> bool:
     """Whether something is mounted at `path`, as the kernel's table says: the path itself is not touched
-    (a network disk that hangs would hang the caller)."""
-    target = os.path.join(os.path.realpath(path.parent), path.name)
+    (a network disk that hangs would hang the caller). A symbolic link to a mount point counts as one."""
     try:
         table = (proc_root / "self" / "mountinfo").read_text(errors="surrogateescape")
     except OSError:
         return False
-    points = (line.split()[4] for line in table.splitlines())
-    return any(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), point) == target for point in points)
+    points = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), point)
+              for line in table.split("\n") for point in line.split(" ")[4:5]}
+    for _ in range(MAX_LINKS):
+        target = os.path.normpath(os.path.join(os.path.realpath(path.parent), path.name))
+        if target in points:
+            return True
+        try:  # nothing is mounted there, so looking at it cannot hang
+            path = Path(os.path.dirname(target), os.readlink(target))
+        except OSError:  # not a link, or nothing there
+            return False
+    return False
 
 
 def mem_available(proc_root: Path = Path("/proc")) -> int | None:

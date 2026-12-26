@@ -285,14 +285,17 @@ class Recorder:
 
 
 class FakeRun:
-    """Stands in for subprocess.run: maps argv prefixes to (code, stdout)."""
+    """Stands in for subprocess.run and hub.run_claude: maps argv prefixes to (code, stdout). Refuses the
+    arguments the latter does not take."""
 
     def __init__(self, answers=None):
         self.answers = answers or {}
         self.calls = []
 
-    def __call__(self, argv, **kwargs):
+    def __call__(self, argv, *, timeout=None, capture_output=False, **kwargs):
+        import inspect
         import subprocess
+        inspect.signature(subprocess.Popen).bind(argv, **kwargs)
         self.calls.append(list(argv))
         for prefix, answer in self.answers.items():
             if tuple(argv[:len(prefix)]) == prefix:

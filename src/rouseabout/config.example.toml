@@ -80,7 +80,8 @@ memory_dir = ""
 # Where the disk that holds memory_dir is mounted, when it is one that comes
 # up later than rouseabout (rclone, sshfs, NFS), absolute or ~/... Projects
 # wait until it is mounted, and no folder is created under the mount point
-# meanwhile; the hub does not wait. "" = no check.
+# meanwhile; the hub does not wait. The mount point itself, not a folder on
+# the disk. "" = no check.
 # Example: "~/mnt/cloud", with memory_dir = "~/mnt/cloud/claude-memory/{name}"
 memory_mount = ""
 # Claude in Chrome for new sessions: "" (machine setting), "on" or "off".

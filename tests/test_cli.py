@@ -86,6 +86,11 @@ def test_status(env):
     assert lines[1].split(" · ") == ["alpha                   ", "running", "pid 12", "up 1m 40s", "312 MiB",
                                      "2 restart(s)", "options changed: restart to apply"]
     assert lines[2].endswith("last: exited with code 1 after 3s")
+    waits = "waiting for /disk to be mounted"
+    write_state(env, [{**BETA, "status": waits, "last_error": waits}])
+    out = io.StringIO()
+    cli.cmd_status(cfg, args, env, out, wall=lambda: 1000.0)
+    assert out.getvalue().count(waits) == 1
     write_state(env, [{**ALPHA, "restart_pending": False, "settings_changed": True}])
     out = io.StringIO()
     cli.cmd_status(cfg, args, env, out, wall=lambda: 1000.0)
@@ -1069,7 +1074,7 @@ def test_trust(env, projects, home, kills, config_file, claude):
     assert trust(env, folder / "nope")[1] == f"error: not a folder: {folder / 'nope'}"
     seen = []
 
-    def accept(argv, cwd, check, env):  # the person accepts the prompt: Claude Code saves the trust
+    def accept(argv, cwd, env):  # the person accepts the prompt: Claude Code saves the trust
         assert "CLAUDE_CONFIG_DIR" not in env  # the configuration discovery reads, not this shell's
         seen.append((argv, cwd))
         projects.data[str(folder)] = {"hasTrustDialogAccepted": True}

@@ -13,7 +13,8 @@ rouseabout service logs -f # what the supervisor and Claude Code print
 | Symptom | Fix |
 | --- | --- |
 | `the hub is not logged in to Claude` | `rouseabout login`. `its refresh token was refused` before it says that Claude Code removed the login itself. To hear of it at once, set [`on_failure`](configuration.md#supervisor) to a command that reaches you, a push to your phone for example: without the hub, the app cannot tell you |
-| `waiting for … to be mounted` | The disk of `memory_mount` is not there: projects start once it is. See the unit that mounts it (`systemctl --user status …`) |
+| `waiting for … to be mounted` | The disk of `memory_mount` is not there: projects start once it is. See the unit that mounts it (`systemctl --user status …`). If the disk is mounted, `memory_mount` is not its mount point: `findmnt` lists them |
+| `… is no longer mounted, and the memory of running projects is there` | The disk of `memory_mount` went away: mount it again. If it refuses because the folder is not empty, see [Memory on a disk that is mounted later](configuration.md#memory-on-a-disk-that-is-mounted-later) |
 | `Remote Control is not enabled for the hub yet` | `rouseabout login` |
 | `Remote Control is not enabled in your Claude configuration yet` | `rouseabout login` (step 2: you answer Claude Code's question yourself) |
 | `not logged in to Claude: run claude auth login` | Projects' servers use your own login: `rouseabout login` logs you in (or `claude auth login`) |

@@ -75,7 +75,9 @@ class ServerOptions:
     allow_bypass: bool = False
     create_session: bool = True
     memory_dir: str = ""  # a template of the folder of Claude Code's auto memory ("" = Claude Code's own)
-    memory_mount: str = ""  # the disk memory_dir is on: projects wait until it is mounted ("" = no check)
+    # The disk memory_dir is on: projects wait until it is mounted ("" = no check). Read by rouseabout alone:
+    # a running server does not have to restart when it changes.
+    memory_mount: str = field(default="", compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         data = {f.name: getattr(self, f.name) for f in fields(self)}
@@ -534,7 +536,10 @@ def parse_config(data: dict[str, Any], paths: Paths) -> Config:
     defaults = ServerOptions(**_server_options(t, home))
     t.done()
     _check_bypass(defaults, "defaults")
-    if defaults.memory_mount and not Path(defaults.memory_dir).is_relative_to(defaults.memory_mount):
+    if defaults.memory_mount and not defaults.memory_dir:
+        raise ConfigError("defaults.memory_mount: only with memory_dir, whose disk it is")
+    if defaults.memory_mount and not Path(os.path.normpath(defaults.memory_dir)).is_relative_to(
+            os.path.normpath(defaults.memory_mount)):
         raise ConfigError("defaults.memory_mount: must be the folder where the disk that holds memory_dir is mounted")
     claude_dir = dict(defaults.env).get(CONFIG_DIR_VAR)
     if claude_dir:  # the configuration the projects' servers use: trust, transcripts, Remote Control
